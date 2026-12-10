@@ -169,7 +169,7 @@ impl Tray {
             let hwnd = CreateWindowExW(
                 WS_EX_TOOLWINDOW,
                 CLASS,
-                w!("ctdozlite"),
+                w!("Zalo Lite"),
                 WS_POPUP,
                 0,
                 0,
@@ -228,7 +228,7 @@ impl Tray {
         add_data.uFlags = NIF_MESSAGE | NIF_ICON | NIF_TIP;
         add_data.hIcon = self.icon;
         add_data.uCallbackMessage = TRAY_MESSAGE;
-        add_data.szTip = wide_text("ctdozlite");
+        add_data.szTip = wide_text("Zalo Lite");
         // SAFETY: The callback window is live, and structs are initialized for Shell_NotifyIconW.
         unsafe {
             if Shell_NotifyIconW(NIM_ADD, &add_data) == 0 {
@@ -241,7 +241,7 @@ impl Tray {
             }
             let mut tip_data = icon_data(self.hwnd);
             tip_data.uFlags = NIF_TIP | NIF_SHOWTIP;
-            tip_data.szTip = wide_text("ctdozlite");
+            tip_data.szTip = wide_text("Zalo Lite");
             let _ = Shell_NotifyIconW(NIM_MODIFY, &tip_data);
             true
         }
@@ -252,13 +252,26 @@ impl Tray {
         self.callbacks.action.take()
     }
 
-    /// Ask Windows to show a private message alert under the tray icon.
-    pub(super) fn notify(&self, body: &str) -> bool {
+    /// Ask Windows to show a message alert under the tray icon.
+    pub(super) fn notify(&self, title: &str, body: &str) -> bool {
+        let clean_title = title.trim();
+        let effective_title = if clean_title.is_empty() {
+            "Zalo Lite"
+        } else {
+            clean_title
+        };
+        let clean_body = body.trim();
+        let effective_body = if clean_body.is_empty() {
+            "Bạn có tin nhắn mới"
+        } else {
+            clean_body
+        };
         let mut data = icon_data(self.hwnd);
         data.uFlags = NIF_INFO;
-        data.szInfoTitle = wide_text("ctdozlite");
-        data.szInfo = wide_text(body);
-        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
+        data.szInfoTitle = wide_text(effective_title);
+        data.szInfo = wide_text(effective_body);
+        data.hBalloonIcon = self.icon;
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
         // SAFETY: The window still owns this icon and data lives through the call.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
     }
@@ -366,7 +379,7 @@ fn tray_menu(hwnd: HWND, anchor: WPARAM) -> Option<Action> {
         if menu.is_null() {
             return None;
         }
-        let result = if AppendMenuW(menu, MF_STRING, OPEN_COMMAND as usize, w!("Mở ctdozlite")) != 0
+        let result = if AppendMenuW(menu, MF_STRING, OPEN_COMMAND as usize, w!("Mở Zalo Lite")) != 0
             && AppendMenuW(
                 menu,
                 MF_STRING,

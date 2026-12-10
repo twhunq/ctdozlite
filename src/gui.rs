@@ -452,7 +452,7 @@ mod win32_frameless {
         }
 
         // Prefer exact main window title lookup before falling back to active/size heuristics.
-        let by_title = find_thread_window_by_title("ctdozlite");
+        let by_title = find_thread_window_by_title("Zalo Lite");
         if by_title != 0 {
             return by_title;
         }
@@ -1308,6 +1308,41 @@ pub(crate) fn default_quick_reply_items() -> Vec<String> {
     ]
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct QuickMessageItem {
+    pub(crate) shortcut: String,
+    pub(crate) content: String,
+}
+
+pub(crate) fn default_quick_messages() -> Vec<QuickMessageItem> {
+    vec![
+        QuickMessageItem {
+            shortcut: "chao".into(),
+            content: "Xin chào, tôi có thể giúp gì cho bạn?".into(),
+        },
+        QuickMessageItem {
+            shortcut: "ok".into(),
+            content: "Ok, mình đã nhận được thông tin nhé!".into(),
+        },
+        QuickMessageItem {
+            shortcut: "doi".into(),
+            content: "Đợi mình một chút nhé, mình sẽ phản hồi ngay.".into(),
+        },
+    ]
+}
+
+pub(crate) fn default_custom_reactions() -> Vec<String> {
+    vec![
+        "👏".into(),
+        "🎉".into(),
+        "🔥".into(),
+        "💯".into(),
+        "🙏".into(),
+        "Đỉnh".into(),
+        "OK".into(),
+    ]
+}
+
 /// Compare semantic versions (`"v0.0.2"` > `"0.0.1"`).
 pub fn is_newer_semver(remote: &str, current: &str) -> bool {
     crate::updater::is_newer_semver(remote, current)
@@ -1605,6 +1640,10 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) tray_bubble_mode: TrayBubbleMode,
     quick_messages_enabled: bool,
+    #[serde(default = "default_quick_messages")]
+    pub(crate) quick_messages: Vec<QuickMessageItem>,
+    #[serde(default = "default_custom_reactions")]
+    pub(crate) custom_reactions: Vec<String>,
     quick_reply_enabled: bool,
     quick_reply_items: Vec<String>,
     #[serde(skip)]
@@ -1705,6 +1744,8 @@ impl Default for AppSettings {
             play_notification_sound: true,
             tray_bubble_mode: TrayBubbleMode::Full,
             quick_messages_enabled: true,
+            quick_messages: default_quick_messages(),
+            custom_reactions: default_custom_reactions(),
             quick_reply_enabled: true,
             quick_reply_items: default_quick_reply_items(),
             quick_reply_draft: String::new(),
@@ -1732,7 +1773,7 @@ impl Default for AppSettings {
             thread_labels: HashMap::new(),
             chat_folders: Vec::new(),
             active_chat_folder: String::new(),
-            auto_check_updates: true,
+            auto_check_updates: false,
             skipped_update_version: String::new(),
             proxy_url: String::new(),
             multi_profile_name: "acc2".into(),
@@ -2265,6 +2306,15 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    composer_qm_selected: usize,
+    dismissed_qm_suggest_for: String,
+    qm_draft_shortcut: String,
+    qm_draft_content: String,
+    emoji_picker_open: bool,
+    emoji_picker_category: usize,
+    recent_emojis: Vec<String>,
+    custom_reaction_target: Option<(String, bool, crate::chat::ChatMessage)>,
+    custom_reaction_draft: String,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
     /// [`attachments::MAX_PENDING_ATTACHMENTS`].
@@ -2534,6 +2584,13 @@ impl ZaloGuiApp {
         initial_threads: Vec<Thread>,
     ) -> Self {
         let mut loaded_settings = AppSettings::load();
+        for item in &loaded_settings.custom_reactions {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                let r_type = crate::reactions::custom_reaction_type_hash(trimmed);
+                crate::reactions::register_custom_reaction_icon(r_type, trimmed);
+            }
+        }
         setup_custom_fonts_with_choice(&cc.egui_ctx, &loaded_settings.font_family);
         let safe_scale = loaded_settings.normalized_font_scale();
         cc.egui_ctx.set_zoom_factor(safe_scale);
@@ -2748,6 +2805,15 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            composer_qm_selected: 0,
+            dismissed_qm_suggest_for: String::new(),
+            qm_draft_shortcut: String::new(),
+            qm_draft_content: String::new(),
+            emoji_picker_open: false,
+            emoji_picker_category: 0,
+            recent_emojis: Vec::new(),
+            custom_reaction_target: None,
+            custom_reaction_draft: String::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
             unread_counts: HashMap::new(),
@@ -3442,13 +3508,13 @@ fn push_thread_chat_notification(
             let simple_body = format_simple_tray_notification(unread_count);
             *incoming_popup = Some(IncomingPopupState::new(
                 thread.id.clone(),
-                "ctdozlite".to_string(),
+                "Zalo Lite".to_string(),
                 simple_body.clone(),
                 None,
                 thread.is_group,
                 unread_count,
             ));
-            chat_banners.push(("ctdozlite".to_string(), simple_body));
+            chat_banners.push(("Zalo Lite".to_string(), simple_body));
         }
         TrayBubbleMode::Full => {
             let (sender_label, preview_short) = format_incoming_notification_text(
@@ -4027,6 +4093,8 @@ impl ZaloGuiApp {
         self.forward_selected_ids.clear();
         self.forward_note.clear();
         self.reactions_dialog = None;
+        self.custom_reaction_target = None;
+        self.custom_reaction_draft.clear();
         self.pending_delete_thread = None;
         self.pending_leave_group = None;
         self.editing_message = None;
@@ -4388,9 +4456,9 @@ impl ZaloGuiApp {
         }
         let total_unread: usize = self.unread_counts.values().sum();
         let title = if total_unread > 0 {
-            format!("({total_unread}) ctdozlite")
+            format!("({total_unread}) Zalo Lite")
         } else {
-            "ctdozlite".to_string()
+            "Zalo Lite".to_string()
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
     }
@@ -5078,7 +5146,22 @@ impl ZaloGuiApp {
                             #[cfg(not(target_os = "windows"))]
                             crate::os_notify::notify_chat_batch(&chat_banners);
                             #[cfg(target_os = "windows")]
-                            self.notify_windows_tray();
+                            if let Some((last_title, last_body)) = chat_banners.last() {
+                                let body_text = if chat_banners.len() > 1 {
+                                    format!(
+                                        "{last_body} (+{} hội thoại khác)",
+                                        chat_banners.len() - 1
+                                    )
+                                } else {
+                                    last_body.clone()
+                                };
+                                self.notify_windows_tray_message(last_title, &body_text);
+                            } else {
+                                self.notify_windows_tray_message(
+                                    "Zalo Lite",
+                                    "Bạn có tin nhắn mới",
+                                );
+                            }
                             ctx.request_repaint();
                             if !is_focused && !parked {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -5089,9 +5172,9 @@ impl ZaloGuiApp {
                         if notify || (parked && unread_changed) {
                             let total_unread: usize = self.unread_counts.values().sum();
                             let title = if total_unread > 0 {
-                                format!("({total_unread}) ctdozlite")
+                                format!("({total_unread}) Zalo Lite")
                             } else {
-                                "ctdozlite".to_string()
+                                "Zalo Lite".to_string()
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                         }
@@ -5690,7 +5773,16 @@ impl ZaloGuiApp {
                             if reactions_sound_on {
                                 crate::media::play_notification_chime();
                             }
-                            self.notify_windows_tray_with_body("Bạn có lượt bày tỏ cảm xúc mới");
+                            if let Some((_, title, _, _, body)) = reaction_banners.last() {
+                                let (m_title, m_body, _) =
+                                    self.mask_notification_payload(title, body, None, 1);
+                                self.notify_windows_tray_message(&m_title, &m_body);
+                            } else {
+                                self.notify_windows_tray_message(
+                                    "Zalo Lite",
+                                    "Bạn có lượt bày tỏ cảm xúc mới",
+                                );
+                            }
                             continue;
                         }
                         let masked_reactions: Vec<(String, String, Option<String>, bool, String)> =
@@ -5711,7 +5803,7 @@ impl ZaloGuiApp {
                                 if let Some((tid, _, _, is_grp, _)) = masked_reactions.last() {
                                     self.incoming_popup = Some(IncomingPopupState::new(
                                         tid.clone(),
-                                        "ctdozlite".to_string(),
+                                        "Zalo Lite".to_string(),
                                         simple_body.clone(),
                                         None,
                                         *is_grp,
@@ -5720,7 +5812,7 @@ impl ZaloGuiApp {
                                     ctx.request_repaint();
                                 }
                                 #[cfg(not(target_os = "windows"))]
-                                crate::os_notify::notify("ctdozlite", &simple_body);
+                                crate::os_notify::notify("Zalo Lite", &simple_body);
                             }
                             TrayBubbleMode::Full => {
                                 #[cfg(target_os = "windows")]
@@ -8010,7 +8102,7 @@ impl ZaloGuiApp {
 
                     ui.add_space(6.0);
                     ui.label(
-                        RichText::new("ctdozlite")
+                        RichText::new("Zalo Lite")
                             .color(pal.text_primary)
                             .size(13.5)
                             .strong(),
@@ -8694,14 +8786,18 @@ impl ZaloGuiApp {
                     let simple_body = format_simple_tray_notification(total_unread);
                     #[cfg(target_os = "windows")]
                     if self.is_parked_in_windows_tray() {
-                        self.notify_windows_tray_with_count("Bạn có tin nhắn mới", total_unread);
+                        self.notify_windows_tray_with_count(
+                            "Zalo Lite",
+                            "Bạn có tin nhắn mới",
+                            total_unread,
+                        );
                         return;
                     }
                     #[cfg(target_os = "windows")]
                     {
                         self.incoming_popup = Some(IncomingPopupState::new(
                             String::new(),
-                            "ctdozlite".to_string(),
+                            "Zalo Lite".to_string(),
                             simple_body,
                             None,
                             false,
@@ -8709,12 +8805,19 @@ impl ZaloGuiApp {
                         ));
                     }
                     #[cfg(not(target_os = "windows"))]
-                    crate::os_notify::notify("ctdozlite", &simple_body);
+                    crate::os_notify::notify("Zalo Lite", &simple_body);
                 }
                 TrayBubbleMode::Full => {
                     #[cfg(target_os = "windows")]
                     if self.is_parked_in_windows_tray() {
-                        self.notify_windows_tray();
+                        if let Some((title, body)) = banners.last() {
+                            self.notify_windows_tray_message(title, body);
+                        } else {
+                            self.notify_windows_tray_message(
+                                "Zalo Lite",
+                                "Bạn có tin nhắn mới",
+                            );
+                        }
                         return;
                     }
                     #[cfg(target_os = "windows")]
@@ -9139,6 +9242,27 @@ fn unread_counts_from_read_points(threads: &[Thread]) -> HashMap<String, usize> 
 
 
 #[cfg(any(windows, test))]
+pub fn tray_notification_payload(
+    mask_notifications: bool,
+    title: &str,
+    body: &str,
+) -> (String, String) {
+    if mask_notifications {
+        ("Zalo Lite".to_string(), "Bạn có thông báo mới".to_string())
+    } else {
+        let t = title.trim();
+        let eff_title = if t.is_empty() { "Zalo Lite" } else { t };
+        let b = body.trim();
+        let eff_body = if b.is_empty() {
+            "Bạn có tin nhắn mới"
+        } else {
+            b
+        };
+        (eff_title.to_string(), eff_body.to_string())
+    }
+}
+
+#[cfg(any(windows, test))]
 pub fn tray_notification_body(mask_notifications: bool, body: &str) -> &str {
     if mask_notifications {
         "Bạn có thông báo mới"
@@ -9148,30 +9272,29 @@ pub fn tray_notification_body(mask_notifications: bool, body: &str) -> &str {
 }
 
 impl ZaloGuiApp {
+    /// Show a Windows tray balloon with explicit sender/group title and message body.
     #[cfg(windows)]
-    fn notify_windows_tray(&self) {
-        self.notify_windows_tray_with_body("Bạn có tin nhắn mới");
-    }
-
-    /// Show a Windows tray balloon while leaving sound preference to the application chime.
-    #[cfg(windows)]
-    fn notify_windows_tray_with_body(&self, body: &str) {
-        self.notify_windows_tray_with_count(body, self.unread_counts.values().sum());
+    fn notify_windows_tray_message(&self, title: &str, body: &str) {
+        self.notify_windows_tray_with_count(title, body, self.unread_counts.values().sum());
     }
 
     /// Show a Windows tray balloon with an explicit unread count for Simple mode.
     #[cfg(windows)]
-    fn notify_windows_tray_with_count(&self, body: &str, unread_count: usize) {
+    fn notify_windows_tray_with_count(&self, title: &str, body: &str, unread_count: usize) {
         if self.settings.tray_bubble_mode == TrayBubbleMode::Off {
             return;
         }
         if let Some(tray) = &self.windows_tray {
-            let effective = if self.settings.tray_bubble_mode == TrayBubbleMode::Simple {
-                format_simple_tray_notification(unread_count)
+            let (eff_title, eff_body) = if self.settings.tray_bubble_mode == TrayBubbleMode::Simple
+            {
+                (
+                    "Zalo Lite".to_string(),
+                    format_simple_tray_notification(unread_count),
+                )
             } else {
-                tray_notification_body(self.should_mask_notifications(), body).to_string()
+                tray_notification_payload(self.should_mask_notifications(), title, body)
             };
-            if !tray.notify(&effective) {
+            if !tray.notify(&eff_title, &eff_body) {
                 eprintln!("Windows did not accept the tray notification");
             }
         }
@@ -9455,11 +9578,11 @@ mod tray_bubble_tests {
             &mut banners,
         );
         let p = popup.expect("simple mode should populate popup");
-        assert_eq!(p.sender_name, "ctdozlite");
+        assert_eq!(p.sender_name, "Zalo Lite");
         assert_eq!(p.preview_text, "Có 3 tin nhắn mới");
         assert_eq!(
             banners,
-            vec![("ctdozlite".to_string(), "Có 3 tin nhắn mới".to_string())]
+            vec![("Zalo Lite".to_string(), "Có 3 tin nhắn mới".to_string())]
         );
 
         // Full mode preserves sender and preview text.
@@ -9482,5 +9605,119 @@ mod tray_bubble_tests {
         assert_eq!(p.sender_name, "Alice");
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
+    }
+
+    #[test]
+    fn tray_notification_payload_preserves_sender_and_body_unless_masked() {
+        assert_eq!(
+            tray_notification_payload(false, "Nguyễn Văn A", "Tối nay họp lúc 8h nhé"),
+            (
+                "Nguyễn Văn A".to_string(),
+                "Tối nay họp lúc 8h nhé".to_string()
+            )
+        );
+        assert_eq!(
+            tray_notification_payload(true, "Nguyễn Văn A", "Tối nay họp lúc 8h nhé"),
+            ("Zalo Lite".to_string(), "Bạn có thông báo mới".to_string())
+        );
+        assert_eq!(
+            tray_notification_payload(false, "   ", "   "),
+            ("Zalo Lite".to_string(), "Bạn có tin nhắn mới".to_string())
+        );
+    }
+
+    #[test]
+    fn quick_message_query_and_serde_roundtrip() {
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/"),
+            Some("")
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/chao"),
+            Some("chao")
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/ chao"),
+            None
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("hello /chao"),
+            None
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/chao\nxuong dong"),
+            None
+        );
+
+        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.quick_messages.len(), default_quick_messages().len());
+        assert!(!legacy.auto_check_updates);
+    }
+
+    #[test]
+    fn insert_text_at_char_cursor_handles_utf8_and_bounds() {
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Xin chào", Some(0), "👋 "),
+            ("👋 Xin chào".to_string(), 2)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Chào bạn", Some(4), " 😊"),
+            ("Chào 😊 bạn".to_string(), 6)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Ok", Some(99), " 👍"),
+            ("Ok 👍".to_string(), 4)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Hẹn gặp lại", None, " ❤️"),
+            ("Hẹn gặp lại ❤️".to_string(), 14)
+        );
+    }
+
+    #[test]
+    fn custom_reaction_wire_hash_and_event_roundtrip() {
+        assert_eq!(
+            crate::chat::reaction_wire_code_and_type("❤️"),
+            ("/-heart".to_string(), 5)
+        );
+        assert_eq!(
+            crate::chat::reaction_wire_code_and_type(crate::chat::CLEAR_REACTION_CODE),
+            (String::new(), -1)
+        );
+
+        let (icon, r_type) = crate::chat::reaction_wire_code_and_type("Đỉnh");
+        assert_eq!(icon, "Đỉnh");
+        assert!(r_type >= 100);
+        assert_eq!(crate::reactions::emoji_for_type_owned(r_type), "Đỉnh");
+
+        let payload = serde_json::json!({
+            "uidFrom": "123456",
+            "idTo": "0",
+            "msgId": "9001",
+            "cliMsgId": "9002",
+            "ts": 1700000000000i64,
+            "content": {
+                "rMsg": [{"gMsgID": "777", "cMsgID": "888", "msgType": 1}],
+                "rIcon": "🔥",
+                "rType": 424242,
+                "source": 6
+            }
+        });
+        let events = crate::reactions::parse_reaction_events(&payload);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].r_type, 424242);
+        assert_eq!(events[0].emoji, "🔥");
+        assert_eq!(crate::reactions::emoji_for_type_owned(424242), "🔥");
+    }
+
+    #[test]
+    fn corner_popup_viewport_builder_never_steals_focus() {
+        let builder = crate::gui::modals::corner_popup_viewport_builder(
+            "Zalo Lite — Tin nhắn mới",
+            Pos2::new(100.0, 100.0),
+            [376.0, 130.0],
+        );
+        assert_eq!(builder.active, Some(false));
+        assert_eq!(builder.taskbar, Some(false));
     }
 }

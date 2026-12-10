@@ -6209,7 +6209,8 @@ pub(super) enum BubbleAction {
     Forward,
     /// Open the "who reacted" dialog for this message.
     ShowReactions,
-    React(&'static str),
+    React(String),
+    OpenCustomReaction,
     TogglePin,
     ToggleStar,
     ScheduleReminder,
@@ -6362,7 +6363,7 @@ struct ContextMenuMetrics {
 fn compute_context_menu_metrics(msg: &ChatMessage, now_ms: i64) -> ContextMenuMetrics {
     let vanished = msg.text.trim() == crate::chat::VANISH_EXPIRED_TEXT;
     let has_reactions = !msg.reaction_summaries.is_empty() || !msg.reactions.is_empty();
-    let inner_w = if has_reactions { 220.0_f32 } else { 196.0_f32 };
+    let inner_w = if has_reactions { 244.0_f32 } else { 220.0_f32 };
     let mut rows = 0_usize;
     if has_reactions && !vanished {
         rows += 1;
@@ -6653,9 +6654,25 @@ pub(super) fn bubble_context_menu(
                             let clicked = btn_resp.clicked();
                             btn_resp.on_hover_text(tooltip);
                             if clicked {
-                                action = Some(BubbleAction::React(code));
+                                action = Some(BubbleAction::React(code.to_string()));
                                 close_menu = true;
                             }
+                        }
+                        let custom_btn_resp = ui.add(
+                            egui::Button::new(
+                                RichText::new("+").size(14.0).color(pal.primary).strong(),
+                            )
+                            .fill(Color32::TRANSPARENT)
+                            .min_size(Vec2::splat(20.0))
+                            .rounding(Rounding::same(4.0)),
+                        );
+                        let custom_clicked = custom_btn_resp.clicked();
+                        custom_btn_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Thả cảm xúc / chữ tùy chỉnh");
+                        if custom_clicked {
+                            action = Some(BubbleAction::OpenCustomReaction);
+                            close_menu = true;
                         }
                         if has_reactions {
                             let clear_resp = ui.add(
@@ -6670,7 +6687,7 @@ pub(super) fn bubble_context_menu(
                             clear_resp.on_hover_text("Bỏ thả cảm xúc");
                             if clear_clicked {
                                 action = Some(BubbleAction::React(
-                                    crate::chat::CLEAR_REACTION_CODE,
+                                    crate::chat::CLEAR_REACTION_CODE.to_string(),
                                 ));
                                 close_menu = true;
                             }
@@ -6681,7 +6698,9 @@ pub(super) fn bubble_context_menu(
                         && !vanished
                         && menu_item(ui, "✕", "Bỏ thả cảm xúc", pal.danger_text).clicked()
                     {
-                        action = Some(BubbleAction::React(crate::chat::CLEAR_REACTION_CODE));
+                        action = Some(BubbleAction::React(
+                            crate::chat::CLEAR_REACTION_CODE.to_string(),
+                        ));
                         close_menu = true;
                     }
                     if !vanished
@@ -7436,7 +7455,7 @@ pub(super) fn render_hover_reaction_bar(
         return None;
     }
 
-    let bar_w = 119.0_f32;
+    let bar_w = 146.0_f32;
     let bar_h = 28.0_f32;
 
     let clip_right = ui.clip_rect().right();
@@ -7590,10 +7609,34 @@ pub(super) fn render_hover_reaction_bar(
                         }
                         if h_resp
                             .on_hover_cursor(CursorIcon::PointingHand)
-                            .on_hover_text("Thả tim · chuột phải vào tin để chọn cảm xúc khác")
+                            .on_hover_text("Thả tim · bấm mặt cười bên cạnh để thả tùy chỉnh")
                             .clicked()
                         {
-                            action = Some(BubbleAction::React("❤️"));
+                            action = Some(BubbleAction::React("❤️".to_string()));
+                        }
+
+                        let (c_rect, c_resp) =
+                            ui.allocate_exact_size(Vec2::splat(24.0), Sense::click());
+                        if c_resp.hovered() {
+                            ui.painter().rect_filled(c_rect, Rounding::same(6.0), pal.bg_hover);
+                        }
+                        ui.painter().text(
+                            c_rect.center(),
+                            egui::Align2::CENTER_CENTER,
+                            lucide::SMILE,
+                            FontId::proportional(13.5),
+                            if c_resp.hovered() {
+                                Color32::from_rgb(251, 191, 36)
+                            } else {
+                                pal.text_secondary
+                            },
+                        );
+                        if c_resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text("Thả cảm xúc / chữ tùy chỉnh")
+                            .clicked()
+                        {
+                            action = Some(BubbleAction::OpenCustomReaction);
                         }
 
                         let (r_rect, r_resp) =
@@ -7771,7 +7814,7 @@ pub(super) fn render_reactions(
                 .inner_margin(Margin::symmetric(8.0, 3.0))
                     .show(ui, |ui| {
                         ui.horizontal(|ui| {
-                            ui.spacing_mut().item_spacing = Vec2::new(2.0, 0.0);
+                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 0.0);
                             for (emoji, _) in items.iter().take(3) {
                                 let key = emoji_to_tex_key(emoji);
                                 if let Some(tex) = emoji_textures.get(key) {
@@ -7779,7 +7822,16 @@ pub(super) fn render_reactions(
                                         egui::Image::new(tex).fit_to_exact_size(Vec2::splat(15.0)),
                                     );
                                 } else {
-                                    ui.label(RichText::new(emoji).size(12.5));
+                                    let label_txt: String = if emoji.chars().count() > 14 {
+                                        format!("{}…", emoji.chars().take(13).collect::<String>())
+                                    } else {
+                                        emoji.clone()
+                                    };
+                                    ui.label(
+                                        RichText::new(label_txt)
+                                            .size(12.5)
+                                            .color(pal.text_primary),
+                                    );
                                 }
                             }
                             ui.add_space(2.0);
@@ -7800,7 +7852,9 @@ pub(super) fn render_reactions(
                 if pill_resp.clicked() {
                     action = Some(BubbleAction::ShowReactions);
                 } else if pill_resp.secondary_clicked() {
-                    action = Some(BubbleAction::React(crate::chat::CLEAR_REACTION_CODE));
+                    action = Some(BubbleAction::React(
+                        crate::chat::CLEAR_REACTION_CODE.to_string(),
+                    ));
                 }
                 pill_resp
                     .on_hover_cursor(CursorIcon::PointingHand)

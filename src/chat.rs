@@ -6598,6 +6598,26 @@ pub fn reaction_code_and_type(emoji_or_code: &str) -> (&'static str, i32) {
     }
 }
 
+/// Map either a built-in reaction or a custom emoji/short text to `(rIcon, rType)` for Zalo wire payloads.
+pub fn reaction_wire_code_and_type(emoji_or_code: &str) -> (String, i32) {
+    let trimmed = emoji_or_code.trim();
+    match trimmed {
+        "" | "/-remove" | "clear" | "none" => (String::new(), -1),
+        "👍" | "/-strong" => ("/-strong".to_string(), 3),
+        "❤️" | "❤" | "/-heart" => ("/-heart".to_string(), 5),
+        "😆" | ":>" => (":>".to_string(), 0),
+        "😮" | ":o" => (":o".to_string(), 32),
+        "😢" | ":-((" => (":-((".to_string(), 2),
+        "😠" | ":-h" => (":-h".to_string(), 20),
+        other => {
+            let clean: String = other.chars().take(24).collect();
+            let r_type = crate::reactions::custom_reaction_type_hash(&clean);
+            crate::reactions::register_custom_reaction_icon(r_type, &clean);
+            (clean, r_type)
+        }
+    }
+}
+
 /// Returns `true` when `emoji_or_code` requests clearing/removing reactions (`rType == -1`).
 pub fn is_clear_reaction(emoji_or_code: &str) -> bool {
     reaction_code_and_type(emoji_or_code).1 == -1
@@ -6650,7 +6670,7 @@ pub async fn send_reaction(
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0);
 
-    let (r_icon, r_type) = reaction_code_and_type(reaction);
+    let (r_icon, r_type) = reaction_wire_code_and_type(reaction);
     if msg.is_restored() {
         msg.action_message_id()?;
     }

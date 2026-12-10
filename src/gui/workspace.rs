@@ -665,6 +665,7 @@ impl ZaloGuiApp {
             self.render_forward_dialog(ctx, pal);
             self.render_mention_profile_sheet(ctx, pal);
             self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
             self.render_call_overlay(ctx, pal);
             self.render_image_viewer_modal(ctx, pal);
             self.render_video_player_modal(ctx, pal);
@@ -683,6 +684,7 @@ impl ZaloGuiApp {
             self.render_forward_dialog(ctx, pal);
             self.render_mention_profile_sheet(ctx, pal);
             self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
             self.render_call_overlay(ctx, pal);
             self.render_image_viewer_modal(ctx, pal);
             self.render_video_player_modal(ctx, pal);
@@ -2600,9 +2602,9 @@ impl ZaloGuiApp {
                         if self.unread_counts.remove(&tid).is_some() {
                             let total_unread: usize = self.unread_counts.values().sum();
                             let title = if total_unread > 0 {
-                                format!("({total_unread}) ctdozlite")
+                                format!("({total_unread}) Zalo Lite")
                             } else {
-                                "ctdozlite".to_string()
+                                "Zalo Lite".to_string()
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                         }
@@ -2761,9 +2763,9 @@ impl ZaloGuiApp {
                             }
                             let total_unread: usize = self.unread_counts.values().sum();
                             let title = if total_unread > 0 {
-                                format!("({total_unread}) ctdozlite")
+                                format!("({total_unread}) Zalo Lite")
                             } else {
-                                "ctdozlite".to_string()
+                                "Zalo Lite".to_string()
                             };
                             ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
                             if let Some(tx) = WORKER_TX.get() {
@@ -6698,7 +6700,7 @@ impl ZaloGuiApp {
                                             }
                                         } else {
                                             format!(
-                                                "🚀 Đã có bản cập nhật mới ctdozlite v{} trên GitHub Releases!",
+                                                "🚀 Đã có bản cập nhật mới Zalo Lite v{} trên GitHub Releases!",
                                                 upd.latest_version
                                             )
                                         };
@@ -7079,6 +7081,44 @@ impl ZaloGuiApp {
                                 }
                             }
                         }
+                    }
+
+                    let active_qm_query = if self.settings.quick_messages_enabled
+                        && !posting_restricted
+                        && mention_candidates.is_empty()
+                    {
+                        extract_active_quick_message_query(&self.input_message)
+                            .map(str::to_string)
+                    } else {
+                        None
+                    };
+                    let mut qm_candidates: Vec<crate::gui::QuickMessageItem> = Vec::new();
+                    if let Some(ref q) = active_qm_query {
+                        if &self.dismissed_qm_suggest_for != q {
+                            let q_trim = q.trim();
+                            let q_lower = q_trim.to_lowercase();
+                            let q_fold = crate::chat::strip_vn_for_sticker_kw(q_trim);
+                            for item in &self.settings.quick_messages {
+                                let sc = item.shortcut.trim();
+                                let ct = item.content.trim();
+                                if sc.is_empty() || ct.is_empty() {
+                                    continue;
+                                }
+                                if q_trim.is_empty()
+                                    || sc.to_lowercase().contains(&q_lower)
+                                    || ct.to_lowercase().contains(&q_lower)
+                                    || crate::chat::strip_vn_for_sticker_kw(sc).contains(&q_fold)
+                                    || crate::chat::strip_vn_for_sticker_kw(ct).contains(&q_fold)
+                                {
+                                    qm_candidates.push(item.clone());
+                                    if qm_candidates.len() >= 12 {
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        self.dismissed_qm_suggest_for.clear();
                     }
 
                     let contextual_stickers = if posting_restricted { Vec::new() } else { self.resolve_contextual_sticker_suggestions(ctx) };
@@ -7785,11 +7825,16 @@ impl ZaloGuiApp {
                                     self.reactions_dialog = Some((thread_id.clone(), m.id.clone()));
                                     self.reactions_tab = None;
                                 }
+                                BubbleAction::OpenCustomReaction => {
+                                    self.custom_reaction_target =
+                                        Some((thread_id.clone(), is_group, m));
+                                    self.custom_reaction_draft.clear();
+                                }
                                 BubbleAction::React(r) => {
                                     // The count is never edited locally: the server echoes our own
                                     // reaction back as a `chat.reaction` event, which is the only
                                     // thing that updates the ledger (deduplicated by event id).
-                                    self.status_msg = if crate::chat::is_clear_reaction(r) {
+                                    self.status_msg = if crate::chat::is_clear_reaction(&r) {
                                         "Đang bỏ thả cảm xúc…".into()
                                     } else {
                                         format!("Đã gửi cảm xúc {r}")
@@ -7799,7 +7844,7 @@ impl ZaloGuiApp {
                                             to_id: thread_id.clone(),
                                             is_group,
                                             msg: m,
-                                            reaction: r.to_string(),
+                                            reaction: r,
                                         });
                                     }
                                 }
@@ -8912,6 +8957,9 @@ impl ZaloGuiApp {
                                     .clicked()
                                 {
                                     self.sticker_picker_open = !self.sticker_picker_open;
+                                    if self.sticker_picker_open {
+                                        self.emoji_picker_open = false;
+                                    }
                                 }
 
                                 let (img_rect, img_resp) = ui.allocate_exact_size(
@@ -9198,9 +9246,11 @@ impl ZaloGuiApp {
                                         .horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
 
-                                            let send_btn_w =
-                                                if central_rect.width() < 420.0 { 46.0 } else { 68.0 };
-                                            let input_w = (row_inner_w - send_btn_w - 16.0).max(60.0);
+                                            let show_send_label =
+                                                !is_narrow_w && central_rect.width() >= 420.0;
+                                            let send_btn_w = if show_send_label { 74.0 } else { 42.0 };
+                                            let emoji_btn_w = 30.0_f32;
+                                            let input_w = (row_inner_w - send_btn_w - emoji_btn_w - 20.0).max(60.0);
                                             let chars_per_row = (input_w / 7.5).max(12.0) as usize;
                                             let vis_lines = self
                                                 .input_message
@@ -9333,10 +9383,10 @@ impl ZaloGuiApp {
                                                         Rounding::same(16.0),
                                                         send_bg,
                                                     );
-                                                    if !is_narrow_w {
+                                                    if show_send_label && send_rect.width() >= 66.0 {
                                                         ui.painter().text(
                                                             Pos2::new(
-                                                                send_rect.left() + 14.0,
+                                                                send_rect.left() + 13.0,
                                                                 send_rect.center().y,
                                                             ),
                                                             egui::Align2::LEFT_CENTER,
@@ -9368,6 +9418,39 @@ impl ZaloGuiApp {
                                                             CursorIcon::Default
                                                         })
                                                         .clicked();
+
+                                                    let (emoji_rect, emoji_resp) = ui.allocate_exact_size(
+                                                        Vec2::new(emoji_btn_w, 30.0),
+                                                        Sense::click(),
+                                                    );
+                                                    if self.emoji_picker_open || emoji_resp.hovered() {
+                                                        ui.painter().rect_filled(
+                                                            emoji_rect,
+                                                            Rounding::same(6.0),
+                                                            pal.bg_hover,
+                                                        );
+                                                    }
+                                                    draw_lucide_icon(
+                                                        ui.painter(),
+                                                        emoji_rect.center(),
+                                                        lucide::SMILE,
+                                                        17.5,
+                                                        if self.emoji_picker_open || emoji_resp.hovered() {
+                                                            Color32::from_rgb(251, 191, 36)
+                                                        } else {
+                                                            pal.text_secondary
+                                                        },
+                                                    );
+                                                    if emoji_resp
+                                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                                        .on_hover_text("Biểu tượng cảm xúc (Emoji)")
+                                                        .clicked()
+                                                    {
+                                                        self.emoji_picker_open = !self.emoji_picker_open;
+                                                        if self.emoji_picker_open {
+                                                            self.sticker_picker_open = false;
+                                                        }
+                                                    }
                                                 },
                                             );
                                             resp
@@ -9438,6 +9521,7 @@ impl ZaloGuiApp {
                                     });
 
                                     let mut chosen_mention = None;
+                                    let mut chosen_qm = None;
                                     if !mention_candidates.is_empty() && response.has_focus() {
                                         let len = mention_candidates.len();
                                         if self.composer_mention_selected >= len {
@@ -9462,6 +9546,39 @@ impl ZaloGuiApp {
                                                 mention_candidates.get(self.composer_mention_selected)
                                             {
                                                 chosen_mention = Some(cand.name.clone());
+                                            }
+                                        }
+                                    } else if !qm_candidates.is_empty()
+                                        && (response.has_focus() || response.lost_focus())
+                                    {
+                                        let len = qm_candidates.len();
+                                        if self.composer_qm_selected >= len {
+                                            self.composer_qm_selected = 0;
+                                        }
+                                        if response.has_focus()
+                                            && ui.input(|i| i.key_pressed(Key::ArrowUp))
+                                        {
+                                            self.composer_qm_selected =
+                                                (self.composer_qm_selected + len - 1) % len;
+                                        } else if response.has_focus()
+                                            && ui.input(|i| i.key_pressed(Key::ArrowDown))
+                                        {
+                                            self.composer_qm_selected =
+                                                (self.composer_qm_selected + 1) % len;
+                                        } else if response.has_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Escape))
+                                        {
+                                            if let Some(ref q) = active_qm_query {
+                                                self.dismissed_qm_suggest_for = q.clone();
+                                            }
+                                        } else if (response.has_focus()
+                                            && ui.input(|i| i.key_pressed(Key::Tab)))
+                                            || (send_via_enter && !is_ime_busy)
+                                        {
+                                            if let Some(cand) =
+                                                qm_candidates.get(self.composer_qm_selected)
+                                            {
+                                                chosen_qm = Some(cand.content.clone());
                                             }
                                         }
                                     } else if !contextual_stickers.is_empty() && response.has_focus() {
@@ -9506,6 +9623,22 @@ impl ZaloGuiApp {
                                             response.request_focus();
                                         }
                                     }
+                                    if let Some(ref qm_content) = chosen_qm {
+                                        let end_char = qm_content.chars().count();
+                                        self.input_message = qm_content.clone();
+                                        if let Some(mut st) =
+                                            egui::TextEdit::load_state(ui.ctx(), composer_id)
+                                        {
+                                            let cc = egui::text::CCursor::new(end_char);
+                                            st.cursor.set_char_range(Some(
+                                                egui::text::CCursorRange::one(cc),
+                                            ));
+                                            st.store(ui.ctx(), composer_id);
+                                        }
+                                        self.composer_qm_selected = 0;
+                                        self.dismissed_qm_suggest_for.clear();
+                                        response.request_focus();
+                                    }
 
                                     let is_ime_busy = self.ime_is_cjk && (self.ime_active || self.ime_just_committed);
                                     if is_ime_busy && response.lost_focus() {
@@ -9513,6 +9646,7 @@ impl ZaloGuiApp {
                                     }
 
                                     let enter_pressed = chosen_mention.is_none()
+                                        && chosen_qm.is_none()
                                         && (response.lost_focus()
                                             || response.has_focus())
                                         && send_via_enter
@@ -9628,8 +9762,10 @@ impl ZaloGuiApp {
                                 });
                         });
 
-                    // 4a. Floating Mention Suggestion Popover (`egui::Area`, rendered AFTER composer bar)
+                    // 4a. Floating Mention / Quick Message / Emoji Popover (`egui::Area`, rendered AFTER composer bar)
                     let mut click_chosen_mention = None;
+                    let mut click_chosen_qm = None;
+                    let mut click_chosen_emoji = None;
                     if !mention_candidates.is_empty() {
                         if let Some(chosen) = self.render_mention_suggestion_popover(
                             ctx,
@@ -9639,6 +9775,26 @@ impl ZaloGuiApp {
                             pal,
                         ) {
                             click_chosen_mention = Some(chosen);
+                        }
+                    } else if !qm_candidates.is_empty() {
+                        if let Some(chosen) = self.render_quick_message_popover(
+                            ctx,
+                            composer_frame.response.rect,
+                            &qm_candidates,
+                            self.composer_qm_selected,
+                            pal,
+                        ) {
+                            click_chosen_qm = Some(chosen);
+                        }
+                    } else if self.emoji_picker_open && !posting_restricted {
+                        if ctx.input(|i| i.key_pressed(Key::Escape)) {
+                            self.emoji_picker_open = false;
+                        } else {
+                            click_chosen_emoji = self.render_emoji_picker_popover(
+                                ctx,
+                                composer_frame.response.rect,
+                                pal,
+                            );
                         }
                     } else if !contextual_stickers.is_empty() && !self.sticker_picker_open {
                         self.render_contextual_sticker_popover(
@@ -9652,8 +9808,10 @@ impl ZaloGuiApp {
                     }
                     if let Some(ref link_meta) = composer_link_preview {
                         if mention_candidates.is_empty()
+                            && qm_candidates.is_empty()
                             && contextual_stickers.is_empty()
                             && !self.sticker_picker_open
+                            && !self.emoji_picker_open
                         {
                             self.render_composer_link_preview_popover(
                                 ctx,
@@ -9662,6 +9820,43 @@ impl ZaloGuiApp {
                                 pal,
                             );
                         }
+                    }
+                    if let Some(em) = click_chosen_emoji {
+                        let (new_text, new_cursor_char) = insert_text_at_char_cursor(
+                            &self.input_message,
+                            composer_cursor_char,
+                            &em,
+                        );
+                        self.input_message = new_text;
+                        if let Some(mut st) =
+                            egui::TextEdit::load_state(ui.ctx(), composer_id)
+                        {
+                            let cc = egui::text::CCursor::new(new_cursor_char);
+                            st.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::one(cc),
+                            ));
+                            st.store(ui.ctx(), composer_id);
+                        }
+                        self.recent_emojis.retain(|e| e != &em);
+                        self.recent_emojis.insert(0, em);
+                        self.recent_emojis.truncate(16);
+                        self.composer_focus_pending = true;
+                    }
+                    if let Some(qm_content) = click_chosen_qm {
+                        let end_char = qm_content.chars().count();
+                        self.input_message = qm_content;
+                        if let Some(mut st) =
+                            egui::TextEdit::load_state(ui.ctx(), composer_id)
+                        {
+                            let cc = egui::text::CCursor::new(end_char);
+                            st.cursor.set_char_range(Some(
+                                egui::text::CCursorRange::one(cc),
+                            ));
+                            st.store(ui.ctx(), composer_id);
+                        }
+                        self.composer_qm_selected = 0;
+                        self.dismissed_qm_suggest_for.clear();
+                        self.composer_focus_pending = true;
                     }
                     if let Some(mention_name) = click_chosen_mention {
                         if let Some((new_text, new_cursor_char)) =
@@ -9707,6 +9902,7 @@ impl ZaloGuiApp {
         self.render_forward_dialog(ctx, pal);
         self.render_mention_profile_sheet(ctx, pal);
         self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
         self.render_call_overlay(ctx, pal);
         self.render_image_viewer_modal(ctx, pal);
         self.render_map_viewer_modal(ctx, pal);
@@ -10985,6 +11181,647 @@ impl ZaloGuiApp {
         chosen
     }
 
+    pub(super) fn render_quick_message_popover(
+        &self,
+        ctx: &egui::Context,
+        composer_rect: Rect,
+        candidates: &[crate::gui::QuickMessageItem],
+        selected_idx: usize,
+        pal: &ThemePalette,
+    ) -> Option<String> {
+        if candidates.is_empty() {
+            return None;
+        }
+
+        let max_visible = 6;
+        let item_h = 36.0_f32;
+        let header_h = 28.0_f32;
+        let footer_h = 24.0_f32;
+        let visible_items = candidates.len().min(max_visible);
+        let content_h = (visible_items as f32 * item_h) + header_h + footer_h + 16.0;
+        let raw_comp_w = composer_rect.width();
+        let popover_w = if raw_comp_w.is_finite() {
+            raw_comp_w.clamp(300.0, 440.0)
+        } else {
+            360.0
+        };
+        let pos = Pos2::new(
+            composer_rect.left() + 8.0,
+            (composer_rect.top() - content_h - 4.0).max(48.0),
+        );
+
+        let mut chosen = None;
+
+        egui::Area::new(Id::new("zalo_composer_quick_msg_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(if pal.is_dark {
+                        Color32::from_rgb(33, 37, 43)
+                    } else {
+                        Color32::WHITE
+                    })
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, -4.0),
+                        blur: 16.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(if pal.is_dark { 120 } else { 35 }),
+                    })
+                    .inner_margin(Margin::symmetric(10.0, 8.0))
+                    .show(ui, |ui| {
+                        ui.set_width(popover_w - 20.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("⚡  TIN NHẮN NHANH (/phím_tắt)")
+                                    .size(11.0)
+                                    .color(pal.primary)
+                                    .strong(),
+                            );
+                        });
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+
+                        let scroll_max_h = (visible_items as f32 * item_h) + 2.0;
+                        egui::ScrollArea::vertical()
+                            .id_salt("quick_msg_candidates_scroll")
+                            .max_height(scroll_max_h)
+                            .auto_shrink([false, true])
+                            .show(ui, |ui| {
+                                for (idx, cand) in candidates.iter().enumerate() {
+                                    let is_sel = idx == selected_idx;
+                                    let (row_rect, row_resp) = ui.allocate_exact_size(
+                                        Vec2::new(ui.available_width(), item_h),
+                                        Sense::click(),
+                                    );
+
+                                    if is_sel || row_resp.hovered() {
+                                        ui.painter().rect_filled(
+                                            row_rect,
+                                            Rounding::same(6.0),
+                                            if is_sel {
+                                                pal.bg_selected
+                                            } else {
+                                                pal.bg_hover
+                                            },
+                                        );
+                                    }
+
+                                    let shortcut_label = format!("/{}", cand.shortcut);
+                                    let pill_w =
+                                        (shortcut_label.chars().count() as f32 * 7.2 + 16.0)
+                                            .clamp(48.0, 120.0);
+                                    let pill_rect = Rect::from_min_size(
+                                        Pos2::new(row_rect.left() + 6.0, row_rect.center().y - 11.0),
+                                        Vec2::new(pill_w, 22.0),
+                                    );
+                                    ui.painter().rect_filled(
+                                        pill_rect,
+                                        Rounding::same(5.0),
+                                        pal.soft_tint(pal.primary),
+                                    );
+                                    ui.painter().text(
+                                        pill_rect.center(),
+                                        egui::Align2::CENTER_CENTER,
+                                        truncate_chars(&shortcut_label, 14),
+                                        FontId::proportional(11.5),
+                                        pal.primary,
+                                    );
+
+                                    let content_left = pill_rect.right() + 10.0;
+                                    let preview = truncate_chars(&cand.content, 44);
+                                    ui.painter().text(
+                                        Pos2::new(content_left, row_rect.center().y),
+                                        egui::Align2::LEFT_CENTER,
+                                        preview,
+                                        FontId::proportional(12.5),
+                                        if is_sel {
+                                            pal.primary
+                                        } else {
+                                            pal.text_primary
+                                        },
+                                    );
+
+                                    if row_resp.on_hover_cursor(CursorIcon::PointingHand).clicked()
+                                    {
+                                        chosen = Some(cand.content.clone());
+                                    }
+                                }
+                            });
+
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(2.0);
+                        ui.label(
+                            RichText::new("↑↓ duyệt · Enter/Tab chèn · Esc huỷ")
+                                .size(10.5)
+                                .color(pal.text_muted),
+                        );
+                    });
+            });
+
+        chosen
+    }
+
+    pub(super) fn render_emoji_picker_popover(
+        &mut self,
+        ctx: &egui::Context,
+        composer_rect: Rect,
+        pal: &ThemePalette,
+    ) -> Option<String> {
+        const CATEGORIES: &[(&str, &str, &[&str])] = &[
+            (
+                "😀",
+                "Mặt cười",
+                &[
+                    "😀", "😃", "😄", "😁", "😆", "😅", "🤣", "😂",
+                    "🙂", "🙃", "😉", "😊", "😇", "🥰", "😍", "🤩",
+                    "😘", "😗", "😚", "😙", "😋", "😛", "😜", "🤪",
+                    "😝", "🤑", "🤗", "🤭", "🤫", "🤔", "🤐", "🤨",
+                    "😐", "😑", "😶", "😏", "😒", "🙄", "😬", "😌",
+                    "😔", "😪", "😴", "😷", "🤒", "🤕", "🤢", "🤮",
+                    "🤧", "🥵", "🥶", "😵", "🤯", "🤠", "🥳", "😎",
+                    "🤓", "🧐", "😕", "😟", "🙁", "😮", "😯", "😲",
+                    "😳", "🥺", "😦", "😧", "😨", "😰", "😥", "😢",
+                    "😭", "😱", "😖", "😣", "😞", "😓", "😩", "😫",
+                    "😤", "😡", "😠", "🤬", "😈", "👿", "💀", "💩",
+                ],
+            ),
+            (
+                "❤️",
+                "Cử chỉ & Tim",
+                &[
+                    "👍", "👎", "👌", "✌️", "🤞", "🤟", "🤘", "🤙",
+                    "👈", "👉", "👆", "👇", "☝️", "👋", "🤚", "🖐️",
+                    "✋", "👏", "🙌", "👐", "🤲", "🤝", "🙏", "💪",
+                    "❤️", "🧡", "💛", "💚", "💙", "💜", "🖤", "🤍",
+                    "💔", "❣️", "💕", "💞", "💓", "💗", "💖", "💘",
+                    "💝", "💯", "💢", "💥", "💫", "💦", "💨", "🎉",
+                ],
+            ),
+            (
+                "🍜",
+                "Đời sống",
+                &[
+                    "☕", "🍵", "🧋", "🍺", "🍻", "🥂", "🍷", "🍹",
+                    "🍜", "🍲", "🍱", "🍣", "🍕", "🍔", "🍟", "🍗",
+                    "🍰", "🎂", "🍫", "🍩", "🍎", "🍉", "🍓", "🥭",
+                    "🐶", "🐱", "🐭", "🐰", "🦊", "🐻", "🐼", "🐸",
+                    "🌸", "🌹", "🌺", "🌻", "🌼", "🍀", "🌿", "🌈",
+                    "☀️", "🌙", "⭐", "⚡", "🔥", "❄️", "💧", "🌊",
+                ],
+            ),
+            (
+                "📌",
+                "Công việc",
+                &[
+                    "✅", "❌", "⚠️", "❗", "❓", "💡", "📌", "📍",
+                    "📎", "📝", "📋", "📁", "📂", "📊", "📈", "📉",
+                    "📅", "⏰", "⏳", "🔔", "🔕", "🔒", "🔑", "⚙️",
+                    "💻", "🖥️", "📱", "📞", "📧", "🚀", "🎯", "🏆",
+                    "🥇", "✨", "🎵", "🎶", "🚗", "✈️", "🏠", "💼",
+                ],
+            ),
+        ];
+
+        let popover_w = 348.0_f32;
+        let popover_h = 296.0_f32;
+        let pos = Pos2::new(
+            (composer_rect.right() - popover_w - 8.0).max(8.0),
+            (composer_rect.top() - popover_h - 6.0).max(48.0),
+        );
+
+        let mut chosen: Option<String> = None;
+        let mut close_now = false;
+
+        egui::Area::new(Id::new("zalo_composer_emoji_popover"))
+            .order(egui::Order::Foreground)
+            .fixed_pos(pos)
+            .show(ctx, |ui| {
+                egui::Frame::none()
+                    .fill(if pal.is_dark {
+                        Color32::from_rgb(33, 37, 43)
+                    } else {
+                        Color32::WHITE
+                    })
+                    .stroke(Stroke::new(1.0_f32, pal.border))
+                    .rounding(Rounding::same(10.0))
+                    .shadow(egui::epaint::Shadow {
+                        offset: Vec2::new(0.0, -4.0),
+                        blur: 16.0,
+                        spread: 0.0,
+                        color: Color32::from_black_alpha(if pal.is_dark { 120 } else { 35 }),
+                    })
+                    .inner_margin(Margin::symmetric(10.0, 8.0))
+                    .show(ui, |ui| {
+                        let inner_w = popover_w - 20.0;
+                        ui.set_width(inner_w);
+                        ui.set_min_height(popover_h - 16.0);
+                        ui.set_max_height(popover_h - 16.0);
+
+                        ui.horizontal(|ui| {
+                            ui.label(
+                                RichText::new("Biểu tượng cảm xúc")
+                                    .size(12.5)
+                                    .color(pal.text_primary)
+                                    .strong(),
+                            );
+                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                if ui
+                                    .add(
+                                        egui::Button::new(
+                                            RichText::new("×")
+                                                .size(14.0)
+                                                .color(pal.text_secondary),
+                                        )
+                                        .frame(false),
+                                    )
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text("Đóng")
+                                    .clicked()
+                                {
+                                    close_now = true;
+                                }
+                            });
+                        });
+                        ui.add_space(4.0);
+
+                        // Category tabs
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 4.0;
+                            let tab_w = (inner_w - 12.0) / CATEGORIES.len() as f32;
+                            for (idx, (icon, label, _)) in CATEGORIES.iter().enumerate() {
+                                let active = self.emoji_picker_category == idx;
+                                let (tab_rect, tab_resp) = ui.allocate_exact_size(
+                                    Vec2::new(tab_w, 26.0),
+                                    Sense::click(),
+                                );
+                                if active || tab_resp.hovered() {
+                                    ui.painter().rect_filled(
+                                        tab_rect,
+                                        Rounding::same(6.0),
+                                        if active {
+                                            pal.bg_selected
+                                        } else {
+                                            pal.bg_hover
+                                        },
+                                    );
+                                }
+                                ui.painter().text(
+                                    tab_rect.center(),
+                                    egui::Align2::CENTER_CENTER,
+                                    format!("{icon} {}", truncate_chars(label, 8)),
+                                    FontId::proportional(11.0),
+                                    if active {
+                                        pal.primary
+                                    } else {
+                                        pal.text_secondary
+                                    },
+                                );
+                                if tab_resp
+                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                    .on_hover_text(*label)
+                                    .clicked()
+                                {
+                                    self.emoji_picker_category = idx;
+                                }
+                            }
+                        });
+                        ui.add_space(4.0);
+                        ui.separator();
+                        ui.add_space(4.0);
+
+                        let active_cat = self
+                            .emoji_picker_category
+                            .min(CATEGORIES.len().saturating_sub(1));
+                        let (_, cat_name, cat_emojis) = CATEGORIES[active_cat];
+                        let recent_snapshot = self.recent_emojis.clone();
+
+                        egui::ScrollArea::vertical()
+                            .id_salt(("emoji_picker_scroll", active_cat))
+                            .max_height(206.0)
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                let cols = 8usize;
+                                let cell = Vec2::new(36.0, 36.0);
+
+                                if !recent_snapshot.is_empty() {
+                                    ui.label(
+                                        RichText::new("Gần đây")
+                                            .size(11.0)
+                                            .color(pal.text_muted),
+                                    );
+                                    ui.add_space(2.0);
+                                    for row in recent_snapshot.chunks(cols) {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 3.0;
+                                            for em in row {
+                                                let (r, resp) =
+                                                    ui.allocate_exact_size(cell, Sense::click());
+                                                if resp.hovered() {
+                                                    ui.painter().rect_filled(
+                                                        r,
+                                                        Rounding::same(6.0),
+                                                        pal.bg_hover,
+                                                    );
+                                                }
+                                                ui.painter().text(
+                                                    r.center(),
+                                                    egui::Align2::CENTER_CENTER,
+                                                    em,
+                                                    FontId::proportional(20.0),
+                                                    pal.text_primary,
+                                                );
+                                                if resp
+                                                    .on_hover_cursor(CursorIcon::PointingHand)
+                                                    .clicked()
+                                                {
+                                                    chosen = Some(em.clone());
+                                                }
+                                            }
+                                        });
+                                    }
+                                    ui.add_space(6.0);
+                                }
+
+                                ui.label(
+                                    RichText::new(cat_name)
+                                        .size(11.0)
+                                        .color(pal.text_muted),
+                                );
+                                ui.add_space(2.0);
+                                for row in cat_emojis.chunks(cols) {
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                        for em in row {
+                                            let (r, resp) =
+                                                ui.allocate_exact_size(cell, Sense::click());
+                                            if resp.hovered() {
+                                                ui.painter().rect_filled(
+                                                    r,
+                                                    Rounding::same(6.0),
+                                                    pal.bg_hover,
+                                                );
+                                            }
+                                            ui.painter().text(
+                                                r.center(),
+                                                egui::Align2::CENTER_CENTER,
+                                                *em,
+                                                FontId::proportional(20.0),
+                                                pal.text_primary,
+                                            );
+                                            if resp
+                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                .clicked()
+                                            {
+                                                chosen = Some((*em).to_string());
+                                            }
+                                        }
+                                    });
+                                }
+                            });
+                    });
+            });
+
+        if close_now {
+            self.emoji_picker_open = false;
+        }
+        chosen
+    }
+
+    pub(super) fn render_custom_reaction_dialog(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        let Some((to_id, is_group, target_msg)) = self.custom_reaction_target.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close_dialog = false;
+        let mut send_reaction_value: Option<String> = None;
+        let mut remove_saved_idx: Option<usize> = None;
+
+        egui::Window::new("Thả cảm xúc tùy chỉnh")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(380.0, 320.0))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    close_dialog = true;
+                }
+
+                ui.label(
+                    RichText::new("Mặc định")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for &(code, key, tooltip) in &REACTION_LIST {
+                        let resp = if let Some(tex) = self.emoji_textures.get(key) {
+                            let img = egui::Image::new(tex).fit_to_exact_size(Vec2::splat(20.0));
+                            ui.add(egui::ImageButton::new(img).rounding(Rounding::same(6.0)))
+                        } else {
+                            ui.add(
+                                egui::Button::new(RichText::new(code).size(16.0))
+                                    .rounding(Rounding::same(6.0)),
+                            )
+                        };
+                        if resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(tooltip)
+                            .clicked()
+                        {
+                            send_reaction_value = Some(code.to_string());
+                        }
+                    }
+                });
+
+                ui.label(
+                    RichText::new("Cảm xúc tùy chỉnh đã lưu")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for (idx, item) in self.settings.custom_reactions.iter().enumerate() {
+                        egui::Frame::none()
+                            .fill(pal.bg_input)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(14.0))
+                            .inner_margin(Margin::symmetric(8.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(item)
+                                                    .size(12.5)
+                                                    .color(pal.text_primary),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        send_reaction_value = Some(item.clone());
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("×")
+                                                    .size(11.5)
+                                                    .color(pal.text_muted),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text("Xóa khỏi danh sách đã lưu")
+                                        .clicked()
+                                    {
+                                        remove_saved_idx = Some(idx);
+                                    }
+                                });
+                            });
+                    }
+                });
+
+                ui.label(
+                    RichText::new("Emoji nhanh")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    for em in ["👏", "🎉", "🔥", "💯", "😂", "🥰", "🙏", "👀", "🤔", "💀", "⚡", "🚀"] {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(em).size(16.0))
+                                    .fill(pal.bg_input)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::splat(28.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            send_reaction_value = Some(em.to_string());
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Nhập chữ hoặc emoji tùy chỉnh (tối đa 24 ký tự)")
+                        .size(11.5)
+                        .color(pal.text_secondary),
+                );
+                let mut save_and_send = false;
+                let mut send_only = false;
+                let draft_resp = ui.add_sized(
+                    [ui.available_width(), 32.0],
+                    egui::TextEdit::singleline(&mut self.custom_reaction_draft)
+                        .hint_text("Ví dụ: Đỉnh, OK, 🐧…")
+                        .char_limit(24),
+                );
+                let enter_hit =
+                    draft_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let clean_draft: String = self.custom_reaction_draft.trim().chars().take(24).collect();
+                let has_draft = !clean_draft.is_empty();
+
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            has_draft,
+                            egui::Button::new(
+                                RichText::new("Thả ngay")
+                                    .size(12.5)
+                                    .color(Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(if has_draft { pal.primary } else { pal.bg_hover })
+                            .rounding(Rounding::same(7.0))
+                            .min_size(Vec2::new(92.0, 30.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                        || (enter_hit && has_draft)
+                    {
+                        send_only = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            has_draft,
+                            egui::Button::new(
+                                RichText::new("+ Lưu & Thả")
+                                    .size(12.5)
+                                    .color(pal.text_primary),
+                            )
+                            .fill(pal.bg_input)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(7.0))
+                            .min_size(Vec2::new(104.0, 30.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        save_and_send = true;
+                    }
+                });
+
+                if (send_only || save_and_send) && has_draft {
+                    if save_and_send && !self.settings.custom_reactions.iter().any(|x| x == &clean_draft)
+                    {
+                        self.settings.custom_reactions.push(clean_draft.clone());
+                        self.settings.save();
+                    }
+                    send_reaction_value = Some(clean_draft);
+                }
+
+                ui.label(
+                    RichText::new(
+                        "Hỗ trợ emoji & chữ ngắn (hiển thị ngay bên dưới tin nhắn). Máy chủ Zalo không hỗ trợ thả ảnh trực tiếp làm reaction.",
+                    )
+                    .size(10.5)
+                    .color(pal.text_muted),
+                );
+            });
+
+        if let Some(ri) = remove_saved_idx {
+            if ri < self.settings.custom_reactions.len() {
+                self.settings.custom_reactions.remove(ri);
+                self.settings.save();
+            }
+        }
+        if let Some(val) = send_reaction_value {
+            let (wire_icon, r_type) = crate::chat::reaction_wire_code_and_type(&val);
+            if r_type >= 0 && !crate::reactions::is_builtin_reaction_type(r_type) {
+                crate::reactions::register_custom_reaction_icon(r_type, &wire_icon);
+            }
+            self.status_msg = format!("Đã gửi cảm xúc {val}");
+            if let Some(tx) = WORKER_TX.get() {
+                let _ = tx.send(WorkerCmd::React {
+                    to_id,
+                    is_group,
+                    msg: target_msg,
+                    reaction: val,
+                });
+            }
+            self.custom_reaction_target = None;
+            self.custom_reaction_draft.clear();
+        } else if !open || close_dialog {
+            self.custom_reaction_target = None;
+            self.custom_reaction_draft.clear();
+        }
+    }
+
     fn resolve_mention_profile(
         &self,
         thread_id: &str,
@@ -11578,4 +12415,34 @@ impl ZaloGuiApp {
             }
         }
     }
+}
+
+/// Extract active `/shortcut` quick-message query when input starts with `/` on a single line.
+pub(crate) fn extract_active_quick_message_query(input: &str) -> Option<&str> {
+    let rest = input.strip_prefix('/')?;
+    if rest.contains('\n') || rest.starts_with(char::is_whitespace) {
+        return None;
+    }
+    Some(rest)
+}
+
+/// Insert `insert` at the UTF-8 character index `cursor_char` (or append when `None`/out of bounds)
+/// and return `(updated_text, new_cursor_char_index)`.
+pub(crate) fn insert_text_at_char_cursor(
+    text: &str,
+    cursor_char: Option<usize>,
+    insert: &str,
+) -> (String, usize) {
+    let total_chars = text.chars().count();
+    let char_idx = cursor_char.unwrap_or(total_chars).min(total_chars);
+    let byte_idx = text
+        .char_indices()
+        .nth(char_idx)
+        .map(|(i, _)| i)
+        .unwrap_or(text.len());
+    let mut out = String::with_capacity(text.len() + insert.len());
+    out.push_str(&text[..byte_idx]);
+    out.push_str(insert);
+    out.push_str(&text[byte_idx..]);
+    (out, char_idx + insert.chars().count())
 }

@@ -193,13 +193,13 @@ fn build_vs_version_info(pkg_ver: &str) -> Vec<u8> {
 
     let ver_quad = format!("{major}.{minor}.{patch}.{build}");
     let string_pairs = [
-        ("CompanyName", "ctdoteam1110"),
-        ("FileDescription", "ctdozlite Native Desktop Client"),
+        ("CompanyName", "Zalo Lite"),
+        ("FileDescription", "Zalo Lite"),
         ("FileVersion", ver_quad.as_str()),
         ("InternalName", "ctdozlite.exe"),
-        ("LegalCopyright", "Copyright (c) 2026 ctdoteam1110 (MIT OR Apache-2.0)"),
+        ("LegalCopyright", "Copyright (c) 2026 Zalo Lite (MIT OR Apache-2.0)"),
         ("OriginalFilename", "ctdozlite.exe"),
-        ("ProductName", "ctdozlite"),
+        ("ProductName", "Zalo Lite"),
         ("ProductVersion", pkg_ver),
     ];
 
@@ -238,7 +238,7 @@ fn build_windows_manifest(pkg_ver: &str) -> String {
         r#"<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <assembly xmlns="urn:schemas-microsoft-com:asm.v1" manifestVersion="1.0">
   <assemblyIdentity type="win32" name="ctdoteam1110.ctdozlite" version="{major}.{minor}.{patch}.0" processorArchitecture="amd64"/>
-  <description>ctdozlite Native Desktop Client</description>
+  <description>Zalo Lite</description>
   <dependency>
     <dependentAssembly>
       <assemblyIdentity type="win32" name="Microsoft.Windows.Common-Controls" version="6.0.0.0" processorArchitecture="*" publicKeyToken="6595b64144ccf1df" language="*"/>

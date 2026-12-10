@@ -361,7 +361,7 @@ impl ReactionVersion {
             add(
                 summaries,
                 Some(*kind),
-                emoji_for_type(*kind).into(),
+                emoji_for_type_owned(*kind),
                 *n,
                 false,
                 Some(sender),
@@ -375,6 +375,39 @@ impl ReactionVersion {
     }
 }
 
+static CUSTOM_REACTION_ICONS: std::sync::LazyLock<
+    std::sync::Mutex<std::collections::HashMap<i32, String>>,
+> = std::sync::LazyLock::new(Default::default);
+
+pub fn is_builtin_reaction_type(r_type: i32) -> bool {
+    matches!(r_type, 3 | 5 | 0 | 32 | 2 | 20)
+}
+
+/// Deterministic positive reaction type hash (`>= 100`) matching Zalo Web custom reactions.
+pub fn custom_reaction_type_hash(icon: &str) -> i32 {
+    let mut h: i32 = 0;
+    for u in icon.trim().encode_utf16() {
+        h = h.wrapping_shl(5).wrapping_sub(h).wrapping_add(u as i32);
+    }
+    let pos = (h.unsigned_abs() & 0x7FFF_FFFF) as i32;
+    if pos < 100 {
+        pos + 1000
+    } else {
+        pos
+    }
+}
+
+/// Remember a custom `rType -> rIcon` label so snapshot/history rebuilds preserve the custom text/emoji.
+pub fn register_custom_reaction_icon(r_type: i32, icon: &str) {
+    let clean = icon.trim();
+    if r_type < 0 || is_builtin_reaction_type(r_type) || clean.is_empty() {
+        return;
+    }
+    if let Ok(mut map) = CUSTOM_REACTION_ICONS.lock() {
+        map.insert(r_type, clean.to_string());
+    }
+}
+
 pub fn emoji_for_type(r_type: i32) -> &'static str {
     match r_type {
         3 => "👍",
@@ -385,6 +418,18 @@ pub fn emoji_for_type(r_type: i32) -> &'static str {
         20 => "😠",
         _ => "◦",
     }
+}
+
+pub fn emoji_for_type_owned(r_type: i32) -> String {
+    if is_builtin_reaction_type(r_type) {
+        return emoji_for_type(r_type).to_string();
+    }
+    if let Ok(map) = CUSTOM_REACTION_ICONS.lock() {
+        if let Some(icon) = map.get(&r_type) {
+            return icon.clone();
+        }
+    }
+    "◦".to_string()
 }
 
 fn type_for_icon(icon: &str) -> Option<i32> {
@@ -472,7 +517,7 @@ pub fn parse_reactions(value: &Value) -> Vec<ReactionSummary> {
                         add(
                             &mut out,
                             Some(kind),
-                            emoji_for_type(kind).into(),
+                            emoji_for_type_owned(kind),
                             n,
                             lower,
                             Some(user),
@@ -485,7 +530,7 @@ pub fn parse_reactions(value: &Value) -> Vec<ReactionSummary> {
                         add(
                             &mut out,
                             Some(kind),
-                            emoji_for_type(kind).into(),
+                            emoji_for_type_owned(kind),
                             n,
                             lower,
                             None,
@@ -501,7 +546,14 @@ pub fn parse_reactions(value: &Value) -> Vec<ReactionSummary> {
                 .as_str()
                 .or_else(|| item.get("rIcon").and_then(Value::as_str));
             let (kind, emoji) = if let Some(t) = r_type {
-                (Some(t), emoji_for_type(t).to_string())
+                if is_builtin_reaction_type(t) {
+                    (Some(t), emoji_for_type(t).to_string())
+                } else if let Some(ic) = icon.map(str::trim).filter(|s| !s.is_empty()) {
+                    register_custom_reaction_icon(t, ic);
+                    (Some(t), ic.to_string())
+                } else {
+                    (Some(t), emoji_for_type_owned(t))
+                }
             } else if let Some(icon) = icon {
                 let k = type_for_icon(icon);
                 let e = k.map(emoji_for_type).unwrap_or(icon).to_owned();
@@ -676,6 +728,11 @@ pub fn parse_reaction_events(value: &Value) -> Vec<ReactionEvent> {
     if thread_id.is_empty() {
         return Vec::new();
     }
+    let r_icon = content
+        .get("rIcon")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
     targets
         .iter()
         .filter_map(|target| {
@@ -687,6 +744,14 @@ pub fn parse_reaction_events(value: &Value) -> Vec<ReactionEvent> {
             if message_id.is_empty() && (client_message_id.is_empty() || client_message_id == "0") {
                 return None;
             }
+            let emoji = if is_builtin_reaction_type(r_type) {
+                emoji_for_type(r_type).to_string()
+            } else if let Some(ic) = r_icon {
+                register_custom_reaction_icon(r_type, ic);
+                ic.to_string()
+            } else {
+                emoji_for_type_owned(r_type)
+            };
             Some(ReactionEvent {
                 message_id,
                 client_message_id,
@@ -695,7 +760,7 @@ pub fn parse_reaction_events(value: &Value) -> Vec<ReactionEvent> {
                 event_id: id(value.get("msgId")),
                 client_event_id: id(value.get("cliMsgId")),
                 r_type,
-                emoji: emoji_for_type(r_type).into(),
+                emoji,
                 historical: false,
                 ts: value
                     .get("ts")
@@ -963,7 +1028,7 @@ impl ReactionInbox {
                     continue;
                 }
                 let mut summary = ReactionSummary {
-                    emoji: emoji_for_type(kind).into(),
+                    emoji: emoji_for_type_owned(kind),
                     r_type: Some(kind),
                     count: n,
                     ..Default::default()
