@@ -9483,4 +9483,15 @@ mod tray_bubble_tests {
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
     }
+
+    #[test]
+    fn corner_popup_viewport_builder_never_steals_focus() {
+        let builder = crate::gui::modals::corner_popup_viewport_builder(
+            "ctdozlite — Tin nhắn mới",
+            Pos2::new(100.0, 100.0),
+            [376.0, 130.0],
+        );
+        assert_eq!(builder.active, Some(false));
+        assert_eq!(builder.taskbar, Some(false));
+    }
 }

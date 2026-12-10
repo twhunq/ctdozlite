@@ -1,5 +1,23 @@
 use super::*;
 
+/// Build a non-activating, always-on-top corner notification viewport so popups never steal
+/// keyboard focus while the user is typing in the main chat window.
+pub(crate) fn corner_popup_viewport_builder(
+    title: &str,
+    pos: Pos2,
+    size: [f32; 2],
+) -> egui::ViewportBuilder {
+    egui::ViewportBuilder::default()
+        .with_title(title)
+        .with_decorations(false)
+        .with_always_on_top()
+        .with_taskbar(false)
+        .with_resizable(false)
+        .with_active(false)
+        .with_position(pos)
+        .with_inner_size(size)
+}
+
 fn settings_btn_fill_secondary(pal: &ThemePalette) -> Color32 {
     if pal.is_dark {
         pal.bg_hover
@@ -835,6 +853,8 @@ impl ZaloGuiApp {
         let mut jump_to_tid: Option<String> = None;
         let mut quick_reply_send: Option<(String, bool, String)> = None;
         let mut close_popup = false;
+        let main_was_focused = ctx.input(|i| i.focused);
+        let mut stolen_focus = false;
 
         if let Some(ref mut popup) = self.incoming_popup {
             let bubble_mode = self.settings.tray_bubble_mode;
@@ -858,15 +878,8 @@ impl ZaloGuiApp {
                 let popup_h = 44.0_f32;
                 let corner_pos = get_desktop_bottom_right_pos(ctx, popup_w, popup_h);
                 let vp_id = egui::ViewportId::from_hash_of("zalo_corner_notification_popup");
-                let builder = egui::ViewportBuilder::default()
-                    .with_title(POPUP_TITLE)
-                    .with_decorations(false)
-                    .with_always_on_top()
-                    .with_taskbar(false)
-                    .with_resizable(false)
-                    .with_active(false)
-                    .with_position(corner_pos)
-                    .with_inner_size([popup_w, popup_h]);
+                let builder =
+                    corner_popup_viewport_builder(POPUP_TITLE, corner_pos, [popup_w, popup_h]);
 
                 let tid_cl = popup.thread_id.clone();
                 let simple_text = super::format_simple_tray_notification(
@@ -888,6 +901,13 @@ impl ZaloGuiApp {
                     }
                     if vp_ctx.input(|i| i.key_pressed(Key::Escape)) {
                         close_popup = true;
+                    }
+                    if main_was_focused
+                        && vp_ctx.input(|i| {
+                            i.focused && !i.pointer.any_down() && !i.pointer.any_pressed()
+                        })
+                    {
+                        stolen_focus = true;
                     }
                     egui::CentralPanel::default()
                         .frame(
@@ -970,14 +990,8 @@ impl ZaloGuiApp {
                 let popup_h = popup_layout_height(allow_interact);
                 let corner_pos = get_desktop_bottom_right_pos(ctx, popup_w, popup_h);
                 let vp_id = egui::ViewportId::from_hash_of("zalo_corner_notification_popup");
-                let builder = egui::ViewportBuilder::default()
-                    .with_title(POPUP_TITLE)
-                    .with_decorations(false)
-                    .with_always_on_top()
-                    .with_taskbar(false)
-                    .with_resizable(false)
-                    .with_position(corner_pos)
-                    .with_inner_size([popup_w, popup_h]);
+                let builder =
+                    corner_popup_viewport_builder(POPUP_TITLE, corner_pos, [popup_w, popup_h]);
 
                 let tid_cl = popup.thread_id.clone();
                 let s_name = popup.sender_name.clone();
@@ -1007,6 +1021,14 @@ impl ZaloGuiApp {
                     }
                     if vp_ctx.input(|i| i.key_pressed(Key::Escape)) {
                         close_popup = true;
+                    }
+                    if main_was_focused
+                        && draft_local.is_empty()
+                        && vp_ctx.input(|i| {
+                            i.focused && !i.pointer.any_down() && !i.pointer.any_pressed()
+                        })
+                    {
+                        stolen_focus = true;
                     }
 
                     let card_bg = pal.bg_elevated;
@@ -1292,6 +1314,11 @@ impl ZaloGuiApp {
                     popup.created_at = std::time::Instant::now();
                 }
             }
+        }
+        if stolen_focus && !close_popup && jump_to_tid.is_none() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.composer_focus_pending = true;
+            ctx.request_repaint();
         }
         if close_popup {
             self.incoming_popup = None;
