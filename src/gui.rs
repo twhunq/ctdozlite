@@ -1308,6 +1308,18 @@ pub(crate) fn default_quick_reply_items() -> Vec<String> {
     ]
 }
 
+pub(crate) fn default_custom_reactions() -> Vec<String> {
+    vec![
+        "👏".into(),
+        "🎉".into(),
+        "🔥".into(),
+        "💯".into(),
+        "🙏".into(),
+        "Đỉnh".into(),
+        "OK".into(),
+    ]
+}
+
 /// Compare semantic versions (`"v0.0.2"` > `"0.0.1"`).
 pub fn is_newer_semver(remote: &str, current: &str) -> bool {
     crate::updater::is_newer_semver(remote, current)
@@ -1605,6 +1617,8 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) tray_bubble_mode: TrayBubbleMode,
     quick_messages_enabled: bool,
+    #[serde(default = "default_custom_reactions")]
+    pub(crate) custom_reactions: Vec<String>,
     quick_reply_enabled: bool,
     quick_reply_items: Vec<String>,
     #[serde(skip)]
@@ -1705,6 +1719,7 @@ impl Default for AppSettings {
             play_notification_sound: true,
             tray_bubble_mode: TrayBubbleMode::Full,
             quick_messages_enabled: true,
+            custom_reactions: default_custom_reactions(),
             quick_reply_enabled: true,
             quick_reply_items: default_quick_reply_items(),
             quick_reply_draft: String::new(),
@@ -2265,6 +2280,8 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    custom_reaction_target: Option<(String, bool, crate::chat::ChatMessage)>,
+    custom_reaction_draft: String,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
     /// [`attachments::MAX_PENDING_ATTACHMENTS`].
@@ -2534,6 +2551,13 @@ impl ZaloGuiApp {
         initial_threads: Vec<Thread>,
     ) -> Self {
         let mut loaded_settings = AppSettings::load();
+        for item in &loaded_settings.custom_reactions {
+            let trimmed = item.trim();
+            if !trimmed.is_empty() {
+                let r_type = crate::reactions::custom_reaction_type_hash(trimmed);
+                crate::reactions::register_custom_reaction_icon(r_type, trimmed);
+            }
+        }
         setup_custom_fonts_with_choice(&cc.egui_ctx, &loaded_settings.font_family);
         let safe_scale = loaded_settings.normalized_font_scale();
         cc.egui_ctx.set_zoom_factor(safe_scale);
@@ -2748,6 +2772,8 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            custom_reaction_target: None,
+            custom_reaction_draft: String::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
             unread_counts: HashMap::new(),
@@ -4027,6 +4053,8 @@ impl ZaloGuiApp {
         self.forward_selected_ids.clear();
         self.forward_note.clear();
         self.reactions_dialog = None;
+        self.custom_reaction_target = None;
+        self.custom_reaction_draft.clear();
         self.pending_delete_thread = None;
         self.pending_leave_group = None;
         self.editing_message = None;
@@ -9482,5 +9510,41 @@ mod tray_bubble_tests {
         assert_eq!(p.sender_name, "Alice");
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
+    }
+
+    #[test]
+    fn custom_reaction_wire_hash_and_event_roundtrip() {
+        assert_eq!(
+            crate::chat::reaction_wire_code_and_type("❤️"),
+            ("/-heart".to_string(), 5)
+        );
+        assert_eq!(
+            crate::chat::reaction_wire_code_and_type(crate::chat::CLEAR_REACTION_CODE),
+            (String::new(), -1)
+        );
+
+        let (icon, r_type) = crate::chat::reaction_wire_code_and_type("Đỉnh");
+        assert_eq!(icon, "Đỉnh");
+        assert!(r_type >= 100);
+        assert_eq!(crate::reactions::emoji_for_type_owned(r_type), "Đỉnh");
+
+        let payload = serde_json::json!({
+            "uidFrom": "123456",
+            "idTo": "0",
+            "msgId": "9001",
+            "cliMsgId": "9002",
+            "ts": 1700000000000i64,
+            "content": {
+                "rMsg": [{"gMsgID": "777", "cMsgID": "888", "msgType": 1}],
+                "rIcon": "🔥",
+                "rType": 424242,
+                "source": 6
+            }
+        });
+        let events = crate::reactions::parse_reaction_events(&payload);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].r_type, 424242);
+        assert_eq!(events[0].emoji, "🔥");
+        assert_eq!(crate::reactions::emoji_for_type_owned(424242), "🔥");
     }
 }

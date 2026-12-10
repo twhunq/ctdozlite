@@ -665,6 +665,7 @@ impl ZaloGuiApp {
             self.render_forward_dialog(ctx, pal);
             self.render_mention_profile_sheet(ctx, pal);
             self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
             self.render_call_overlay(ctx, pal);
             self.render_image_viewer_modal(ctx, pal);
             self.render_video_player_modal(ctx, pal);
@@ -683,6 +684,7 @@ impl ZaloGuiApp {
             self.render_forward_dialog(ctx, pal);
             self.render_mention_profile_sheet(ctx, pal);
             self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
             self.render_call_overlay(ctx, pal);
             self.render_image_viewer_modal(ctx, pal);
             self.render_video_player_modal(ctx, pal);
@@ -7785,11 +7787,16 @@ impl ZaloGuiApp {
                                     self.reactions_dialog = Some((thread_id.clone(), m.id.clone()));
                                     self.reactions_tab = None;
                                 }
+                                BubbleAction::OpenCustomReaction => {
+                                    self.custom_reaction_target =
+                                        Some((thread_id.clone(), is_group, m));
+                                    self.custom_reaction_draft.clear();
+                                }
                                 BubbleAction::React(r) => {
                                     // The count is never edited locally: the server echoes our own
                                     // reaction back as a `chat.reaction` event, which is the only
                                     // thing that updates the ledger (deduplicated by event id).
-                                    self.status_msg = if crate::chat::is_clear_reaction(r) {
+                                    self.status_msg = if crate::chat::is_clear_reaction(&r) {
                                         "Đang bỏ thả cảm xúc…".into()
                                     } else {
                                         format!("Đã gửi cảm xúc {r}")
@@ -7799,7 +7806,7 @@ impl ZaloGuiApp {
                                             to_id: thread_id.clone(),
                                             is_group,
                                             msg: m,
-                                            reaction: r.to_string(),
+                                            reaction: r,
                                         });
                                     }
                                 }
@@ -9707,6 +9714,7 @@ impl ZaloGuiApp {
         self.render_forward_dialog(ctx, pal);
         self.render_mention_profile_sheet(ctx, pal);
         self.render_reactions_dialog(ctx, pal);
+        self.render_custom_reaction_dialog(ctx, pal);
         self.render_call_overlay(ctx, pal);
         self.render_image_viewer_modal(ctx, pal);
         self.render_map_viewer_modal(ctx, pal);
@@ -10983,6 +10991,235 @@ impl ZaloGuiApp {
             });
 
         chosen
+    }
+
+    pub(super) fn render_custom_reaction_dialog(&mut self, ctx: &egui::Context, pal: &ThemePalette) {
+        let Some((to_id, is_group, target_msg)) = self.custom_reaction_target.clone() else {
+            return;
+        };
+        let mut open = true;
+        let mut close_dialog = false;
+        let mut send_reaction_value: Option<String> = None;
+        let mut remove_saved_idx: Option<usize> = None;
+
+        egui::Window::new("Thả cảm xúc tùy chỉnh")
+            .open(&mut open)
+            .collapsible(false)
+            .resizable(false)
+            .anchor(egui::Align2::CENTER_CENTER, Vec2::ZERO)
+            .fixed_size(Vec2::new(380.0, 320.0))
+            .show(ctx, |ui| {
+                ui.spacing_mut().item_spacing.y = 8.0;
+                if ui.input(|i| i.key_pressed(Key::Escape)) {
+                    close_dialog = true;
+                }
+
+                ui.label(
+                    RichText::new("Mặc định")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for &(code, key, tooltip) in &REACTION_LIST {
+                        let resp = if let Some(tex) = self.emoji_textures.get(key) {
+                            let img = egui::Image::new(tex).fit_to_exact_size(Vec2::splat(20.0));
+                            ui.add(egui::ImageButton::new(img).rounding(Rounding::same(6.0)))
+                        } else {
+                            ui.add(
+                                egui::Button::new(RichText::new(code).size(16.0))
+                                    .rounding(Rounding::same(6.0)),
+                            )
+                        };
+                        if resp
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .on_hover_text(tooltip)
+                            .clicked()
+                        {
+                            send_reaction_value = Some(code.to_string());
+                        }
+                    }
+                });
+
+                ui.label(
+                    RichText::new("Cảm xúc tùy chỉnh đã lưu")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(6.0, 6.0);
+                    for (idx, item) in self.settings.custom_reactions.iter().enumerate() {
+                        egui::Frame::none()
+                            .fill(pal.bg_input)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(14.0))
+                            .inner_margin(Margin::symmetric(8.0, 4.0))
+                            .show(ui, |ui| {
+                                ui.horizontal(|ui| {
+                                    ui.spacing_mut().item_spacing.x = 4.0;
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new(item)
+                                                    .size(12.5)
+                                                    .color(pal.text_primary),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .clicked()
+                                    {
+                                        send_reaction_value = Some(item.clone());
+                                    }
+                                    if ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("×")
+                                                    .size(11.5)
+                                                    .color(pal.text_muted),
+                                            )
+                                            .frame(false),
+                                        )
+                                        .on_hover_cursor(CursorIcon::PointingHand)
+                                        .on_hover_text("Xóa khỏi danh sách đã lưu")
+                                        .clicked()
+                                    {
+                                        remove_saved_idx = Some(idx);
+                                    }
+                                });
+                            });
+                    }
+                });
+
+                ui.label(
+                    RichText::new("Emoji nhanh")
+                        .size(11.5)
+                        .color(pal.text_secondary)
+                        .strong(),
+                );
+                ui.horizontal_wrapped(|ui| {
+                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 4.0);
+                    for em in ["👏", "🎉", "🔥", "💯", "😂", "🥰", "🙏", "👀", "🤔", "💀", "⚡", "🚀"] {
+                        if ui
+                            .add(
+                                egui::Button::new(RichText::new(em).size(16.0))
+                                    .fill(pal.bg_input)
+                                    .rounding(Rounding::same(6.0))
+                                    .min_size(Vec2::splat(28.0)),
+                            )
+                            .on_hover_cursor(CursorIcon::PointingHand)
+                            .clicked()
+                        {
+                            send_reaction_value = Some(em.to_string());
+                        }
+                    }
+                });
+
+                ui.separator();
+                ui.label(
+                    RichText::new("Nhập chữ hoặc emoji tùy chỉnh (tối đa 24 ký tự)")
+                        .size(11.5)
+                        .color(pal.text_secondary),
+                );
+                let mut save_and_send = false;
+                let mut send_only = false;
+                let draft_resp = ui.add_sized(
+                    [ui.available_width(), 32.0],
+                    egui::TextEdit::singleline(&mut self.custom_reaction_draft)
+                        .hint_text("Ví dụ: Đỉnh, OK, 🐧…")
+                        .char_limit(24),
+                );
+                let enter_hit =
+                    draft_resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
+                let clean_draft: String = self.custom_reaction_draft.trim().chars().take(24).collect();
+                let has_draft = !clean_draft.is_empty();
+
+                ui.horizontal(|ui| {
+                    if ui
+                        .add_enabled(
+                            has_draft,
+                            egui::Button::new(
+                                RichText::new("Thả ngay")
+                                    .size(12.5)
+                                    .color(Color32::WHITE)
+                                    .strong(),
+                            )
+                            .fill(if has_draft { pal.primary } else { pal.bg_hover })
+                            .rounding(Rounding::same(7.0))
+                            .min_size(Vec2::new(92.0, 30.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                        || (enter_hit && has_draft)
+                    {
+                        send_only = true;
+                    }
+                    if ui
+                        .add_enabled(
+                            has_draft,
+                            egui::Button::new(
+                                RichText::new("+ Lưu & Thả")
+                                    .size(12.5)
+                                    .color(pal.text_primary),
+                            )
+                            .fill(pal.bg_input)
+                            .stroke(Stroke::new(1.0_f32, pal.border))
+                            .rounding(Rounding::same(7.0))
+                            .min_size(Vec2::new(104.0, 30.0)),
+                        )
+                        .on_hover_cursor(CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        save_and_send = true;
+                    }
+                });
+
+                if (send_only || save_and_send) && has_draft {
+                    if save_and_send && !self.settings.custom_reactions.iter().any(|x| x == &clean_draft)
+                    {
+                        self.settings.custom_reactions.push(clean_draft.clone());
+                        self.settings.save();
+                    }
+                    send_reaction_value = Some(clean_draft);
+                }
+
+                ui.label(
+                    RichText::new(
+                        "Hỗ trợ emoji & chữ ngắn (hiển thị ngay bên dưới tin nhắn). Máy chủ Zalo không hỗ trợ thả ảnh trực tiếp làm reaction.",
+                    )
+                    .size(10.5)
+                    .color(pal.text_muted),
+                );
+            });
+
+        if let Some(ri) = remove_saved_idx {
+            if ri < self.settings.custom_reactions.len() {
+                self.settings.custom_reactions.remove(ri);
+                self.settings.save();
+            }
+        }
+        if let Some(val) = send_reaction_value {
+            let (wire_icon, r_type) = crate::chat::reaction_wire_code_and_type(&val);
+            if r_type >= 0 && !crate::reactions::is_builtin_reaction_type(r_type) {
+                crate::reactions::register_custom_reaction_icon(r_type, &wire_icon);
+            }
+            self.status_msg = format!("Đã gửi cảm xúc {val}");
+            if let Some(tx) = WORKER_TX.get() {
+                let _ = tx.send(WorkerCmd::React {
+                    to_id,
+                    is_group,
+                    msg: target_msg,
+                    reaction: val,
+                });
+            }
+            self.custom_reaction_target = None;
+            self.custom_reaction_draft.clear();
+        } else if !open || close_dialog {
+            self.custom_reaction_target = None;
+            self.custom_reaction_draft.clear();
+        }
     }
 
     fn resolve_mention_profile(
