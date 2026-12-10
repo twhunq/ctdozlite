@@ -1308,6 +1308,29 @@ pub(crate) fn default_quick_reply_items() -> Vec<String> {
     ]
 }
 
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub(crate) struct QuickMessageItem {
+    pub(crate) shortcut: String,
+    pub(crate) content: String,
+}
+
+pub(crate) fn default_quick_messages() -> Vec<QuickMessageItem> {
+    vec![
+        QuickMessageItem {
+            shortcut: "chao".into(),
+            content: "Xin chào, tôi có thể giúp gì cho bạn?".into(),
+        },
+        QuickMessageItem {
+            shortcut: "ok".into(),
+            content: "Ok, mình đã nhận được thông tin nhé!".into(),
+        },
+        QuickMessageItem {
+            shortcut: "doi".into(),
+            content: "Đợi mình một chút nhé, mình sẽ phản hồi ngay.".into(),
+        },
+    ]
+}
+
 /// Compare semantic versions (`"v0.0.2"` > `"0.0.1"`).
 pub fn is_newer_semver(remote: &str, current: &str) -> bool {
     crate::updater::is_newer_semver(remote, current)
@@ -1605,6 +1628,8 @@ pub(crate) struct AppSettings {
     #[serde(default)]
     pub(crate) tray_bubble_mode: TrayBubbleMode,
     quick_messages_enabled: bool,
+    #[serde(default = "default_quick_messages")]
+    pub(crate) quick_messages: Vec<QuickMessageItem>,
     quick_reply_enabled: bool,
     quick_reply_items: Vec<String>,
     #[serde(skip)]
@@ -1705,6 +1730,7 @@ impl Default for AppSettings {
             play_notification_sound: true,
             tray_bubble_mode: TrayBubbleMode::Full,
             quick_messages_enabled: true,
+            quick_messages: default_quick_messages(),
             quick_reply_enabled: true,
             quick_reply_items: default_quick_reply_items(),
             quick_reply_draft: String::new(),
@@ -2265,6 +2291,10 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    composer_qm_selected: usize,
+    dismissed_qm_suggest_for: String,
+    qm_draft_shortcut: String,
+    qm_draft_content: String,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
     /// [`attachments::MAX_PENDING_ATTACHMENTS`].
@@ -2748,6 +2778,10 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            composer_qm_selected: 0,
+            dismissed_qm_suggest_for: String::new(),
+            qm_draft_shortcut: String::new(),
+            qm_draft_content: String::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
             unread_counts: HashMap::new(),
@@ -9482,5 +9516,32 @@ mod tray_bubble_tests {
         assert_eq!(p.sender_name, "Alice");
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
+    }
+
+    #[test]
+    fn quick_message_query_and_serde_roundtrip() {
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/"),
+            Some("")
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/chao"),
+            Some("chao")
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/ chao"),
+            None
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("hello /chao"),
+            None
+        );
+        assert_eq!(
+            crate::gui::workspace::extract_active_quick_message_query("/chao\nxuong dong"),
+            None
+        );
+
+        let legacy: AppSettings = serde_json::from_str("{}").unwrap();
+        assert_eq!(legacy.quick_messages.len(), default_quick_messages().len());
     }
 }

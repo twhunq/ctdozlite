@@ -4333,11 +4333,187 @@ impl ZaloGuiApp {
                                                 ui.set_min_width(card_w);
                                                 ui.set_max_width(card_w);
                                                 ui.horizontal(|ui| {
-                                                    ui.label(RichText::new("Tin nhắn nhanh").color(pal.text_primary).size(13.2));
+                                                    ui.label(
+                                                        RichText::new("Tin nhắn nhanh")
+                                                            .color(pal.text_primary)
+                                                            .size(13.5)
+                                                            .strong(),
+                                                    );
                                                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                                        render_toggle_switch(ui, &mut self.settings.quick_messages_enabled, pal);
+                                                        if render_toggle_switch(
+                                                            ui,
+                                                            &mut self.settings.quick_messages_enabled,
+                                                            pal,
+                                                        )
+                                                        .changed()
+                                                        {
+                                                            self.settings.save();
+                                                        }
                                                     });
                                                 });
+                                                ui.add_space(4.0);
+                                                ui.horizontal(|ui| {
+                                                    ui.label(
+                                                        RichText::new("Gõ /phím_tắt trong ô nhập tin nhắn để chèn nhanh nội dung soạn sẵn.")
+                                                            .color(pal.text_secondary)
+                                                            .size(12.0),
+                                                    );
+                                                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                                                        if settings_btn_secondary(ui, "Khôi phục mặc định", pal).clicked() {
+                                                            self.settings.quick_messages =
+                                                                crate::gui::default_quick_messages();
+                                                            self.settings.save();
+                                                        }
+                                                    });
+                                                });
+                                                if self.settings.quick_messages_enabled {
+                                                    ui.add_space(8.0);
+                                                    let row_gap = ui.spacing().item_spacing.x;
+                                                    let slash_w = 12.0_f32;
+                                                    let key_w = 104.0_f32;
+                                                    let del_w = 30.0_f32;
+                                                    let content_w = (card_w - slash_w - key_w - del_w - row_gap * 3.0).max(120.0);
+                                                    let mut qm_changed = false;
+                                                    let mut qm_remove_idx: Option<usize> = None;
+                                                    for (idx, item) in self.settings.quick_messages.iter_mut().enumerate() {
+                                                        ui.horizontal(|ui| {
+                                                            ui.add_sized(
+                                                                [slash_w, 30.0],
+                                                                egui::Label::new(
+                                                                    RichText::new("/")
+                                                                        .color(pal.primary)
+                                                                        .size(13.5)
+                                                                        .strong(),
+                                                                ),
+                                                            );
+                                                            let key_resp = ui.add_sized(
+                                                                [key_w, 30.0],
+                                                                egui::TextEdit::singleline(&mut item.shortcut)
+                                                                    .vertical_align(Align::Center)
+                                                                    .hint_text("phím tắt")
+                                                                    .char_limit(32),
+                                                            );
+                                                            if key_resp.changed() {
+                                                                let cleaned: String = item
+                                                                    .shortcut
+                                                                    .trim_start_matches('/')
+                                                                    .chars()
+                                                                    .filter(|c| !c.is_whitespace())
+                                                                    .collect();
+                                                                if cleaned != item.shortcut {
+                                                                    item.shortcut = cleaned;
+                                                                }
+                                                                qm_changed = true;
+                                                            }
+                                                            let body_resp = ui.add_sized(
+                                                                [content_w, 30.0],
+                                                                egui::TextEdit::singleline(&mut item.content)
+                                                                    .vertical_align(Align::Center)
+                                                                    .hint_text("Nội dung tin nhắn nhanh…")
+                                                                    .char_limit(500),
+                                                            );
+                                                            if body_resp.changed() {
+                                                                qm_changed = true;
+                                                            }
+                                                            if ui
+                                                                .add(
+                                                                    egui::Button::new(
+                                                                        RichText::new("×")
+                                                                            .color(pal.danger_text)
+                                                                            .size(14.0)
+                                                                            .strong(),
+                                                                    )
+                                                                    .fill(pal.soft_tint(pal.danger))
+                                                                    .stroke(Stroke::new(
+                                                                        1.0_f32,
+                                                                        pal.soft_stroke(pal.danger),
+                                                                    ))
+                                                                    .rounding(Rounding::same(7.0))
+                                                                    .min_size(Vec2::new(del_w, 30.0)),
+                                                                )
+                                                                .on_hover_cursor(CursorIcon::PointingHand)
+                                                                .on_hover_text("Xóa tin nhắn nhanh này")
+                                                                .clicked()
+                                                            {
+                                                                qm_remove_idx = Some(idx);
+                                                            }
+                                                        });
+                                                        ui.add_space(4.0);
+                                                    }
+                                                    if qm_changed {
+                                                        self.settings.save();
+                                                    }
+                                                    if let Some(ri) = qm_remove_idx {
+                                                        if ri < self.settings.quick_messages.len() {
+                                                            self.settings.quick_messages.remove(ri);
+                                                            self.settings.save();
+                                                        }
+                                                    }
+                                                    let add_w = 78.0_f32;
+                                                    let draft_content_w = (card_w - slash_w - key_w - add_w - row_gap * 3.0).max(120.0);
+                                                    ui.horizontal(|ui| {
+                                                        ui.add_sized(
+                                                            [slash_w, 30.0],
+                                                            egui::Label::new(
+                                                                RichText::new("/")
+                                                                    .color(pal.text_muted)
+                                                                    .size(13.5)
+                                                                    .strong(),
+                                                            ),
+                                                        );
+                                                        ui.add_sized(
+                                                            [key_w, 30.0],
+                                                            egui::TextEdit::singleline(&mut self.qm_draft_shortcut)
+                                                                .vertical_align(Align::Center)
+                                                                .hint_text("vd: gia")
+                                                                .char_limit(32),
+                                                        );
+                                                        let body_resp = ui.add_sized(
+                                                            [draft_content_w, 30.0],
+                                                            egui::TextEdit::singleline(&mut self.qm_draft_content)
+                                                                .vertical_align(Align::Center)
+                                                                .hint_text("Nhập nội dung mẫu tin nhắn nhanh mới…")
+                                                                .char_limit(500),
+                                                        );
+                                                        let enter = body_resp.lost_focus()
+                                                            && ui.input(|i| i.key_pressed(Key::Enter));
+                                                        let clean_key: String = self
+                                                            .qm_draft_shortcut
+                                                            .trim()
+                                                            .trim_start_matches('/')
+                                                            .chars()
+                                                            .filter(|c| !c.is_whitespace())
+                                                            .collect();
+                                                        let clean_body = self.qm_draft_content.trim().to_string();
+                                                        let can_add = !clean_key.is_empty() && !clean_body.is_empty();
+                                                        let add_btn = egui::Button::new(
+                                                            RichText::new("+ Thêm")
+                                                                .size(12.5)
+                                                                .color(pal.primary_fg)
+                                                                .strong(),
+                                                        )
+                                                        .fill(if can_add { pal.primary } else { pal.bg_hover })
+                                                        .stroke(Stroke::NONE)
+                                                        .rounding(Rounding::same(7.0))
+                                                        .min_size(Vec2::new(add_w, 30.0));
+                                                        if ui
+                                                            .add_enabled(can_add, add_btn)
+                                                            .on_hover_cursor(CursorIcon::PointingHand)
+                                                            .clicked()
+                                                            || (enter && can_add)
+                                                        {
+                                                            self.settings.quick_messages.push(
+                                                                crate::gui::QuickMessageItem {
+                                                                    shortcut: clean_key,
+                                                                    content: clean_body,
+                                                                },
+                                                            );
+                                                            self.qm_draft_shortcut.clear();
+                                                            self.qm_draft_content.clear();
+                                                            self.settings.save();
+                                                        }
+                                                    });
+                                                }
                                             });
                                             ui.add_space(14.0);
 
