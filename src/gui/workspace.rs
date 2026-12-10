@@ -9198,8 +9198,9 @@ impl ZaloGuiApp {
                                         .horizontal(|ui| {
                                             ui.spacing_mut().item_spacing.x = 8.0;
 
-                                            let send_btn_w =
-                                                if central_rect.width() < 420.0 { 46.0 } else { 68.0 };
+                                            let show_send_label =
+                                                !is_narrow_w && central_rect.width() >= 420.0;
+                                            let send_btn_w = if show_send_label { 74.0 } else { 42.0 };
                                             let input_w = (row_inner_w - send_btn_w - 16.0).max(60.0);
                                             let chars_per_row = (input_w / 7.5).max(12.0) as usize;
                                             let vis_lines = self
@@ -9333,10 +9334,10 @@ impl ZaloGuiApp {
                                                         Rounding::same(16.0),
                                                         send_bg,
                                                     );
-                                                    if !is_narrow_w {
+                                                    if show_send_label && send_rect.width() >= 66.0 {
                                                         ui.painter().text(
                                                             Pos2::new(
-                                                                send_rect.left() + 14.0,
+                                                                send_rect.left() + 13.0,
                                                                 send_rect.center().y,
                                                             ),
                                                             egui::Align2::LEFT_CENTER,
