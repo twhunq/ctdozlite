@@ -2265,6 +2265,9 @@ pub struct ZaloGuiApp {
     composer_sticker_selected: Option<usize>,
     composer_mention_selected: usize,
     dismissed_mention_suggest_for: String,
+    emoji_picker_open: bool,
+    emoji_picker_category: usize,
+    recent_emojis: Vec<String>,
     composer_focus_pending: bool,
     /// Composer attachment queue (paste, drop, pickers, screenshots), capped at
     /// [`attachments::MAX_PENDING_ATTACHMENTS`].
@@ -2748,6 +2751,9 @@ impl ZaloGuiApp {
             composer_sticker_selected: None,
             composer_mention_selected: 0,
             dismissed_mention_suggest_for: String::new(),
+            emoji_picker_open: false,
+            emoji_picker_category: 0,
+            recent_emojis: Vec::new(),
             composer_focus_pending: false,
             pending_attachments: Vec::new(),
             unread_counts: HashMap::new(),
@@ -9482,5 +9488,25 @@ mod tray_bubble_tests {
         assert_eq!(p.sender_name, "Alice");
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
+    }
+
+    #[test]
+    fn insert_text_at_char_cursor_handles_utf8_and_bounds() {
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Xin chào", Some(0), "👋 "),
+            ("👋 Xin chào".to_string(), 2)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Chào bạn", Some(4), " 😊"),
+            ("Chào 😊 bạn".to_string(), 6)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Ok", Some(99), " 👍"),
+            ("Ok 👍".to_string(), 4)
+        );
+        assert_eq!(
+            crate::gui::workspace::insert_text_at_char_cursor("Hẹn gặp lại", None, " ❤️"),
+            ("Hẹn gặp lại ❤️".to_string(), 14)
+        );
     }
 }
