@@ -252,13 +252,26 @@ impl Tray {
         self.callbacks.action.take()
     }
 
-    /// Ask Windows to show a private message alert under the tray icon.
-    pub(super) fn notify(&self, body: &str) -> bool {
+    /// Ask Windows to show a message alert under the tray icon.
+    pub(super) fn notify(&self, title: &str, body: &str) -> bool {
+        let clean_title = title.trim();
+        let effective_title = if clean_title.is_empty() {
+            "ctdozlite"
+        } else {
+            clean_title
+        };
+        let clean_body = body.trim();
+        let effective_body = if clean_body.is_empty() {
+            "Bạn có tin nhắn mới"
+        } else {
+            clean_body
+        };
         let mut data = icon_data(self.hwnd);
         data.uFlags = NIF_INFO;
-        data.szInfoTitle = wide_text("ctdozlite");
-        data.szInfo = wide_text(body);
-        data.dwInfoFlags = NIIF_INFO | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
+        data.szInfoTitle = wide_text(effective_title);
+        data.szInfo = wide_text(effective_body);
+        data.hBalloonIcon = self.icon;
+        data.dwInfoFlags = NIIF_USER | NIIF_LARGE_ICON | NIIF_RESPECT_QUIET_TIME | NIIF_NOSOUND;
         // SAFETY: The window still owns this icon and data lives through the call.
         unsafe { Shell_NotifyIconW(NIM_MODIFY, &data) != 0 }
     }

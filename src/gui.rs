@@ -5078,7 +5078,22 @@ impl ZaloGuiApp {
                             #[cfg(not(target_os = "windows"))]
                             crate::os_notify::notify_chat_batch(&chat_banners);
                             #[cfg(target_os = "windows")]
-                            self.notify_windows_tray();
+                            if let Some((last_title, last_body)) = chat_banners.last() {
+                                let body_text = if chat_banners.len() > 1 {
+                                    format!(
+                                        "{last_body} (+{} hội thoại khác)",
+                                        chat_banners.len() - 1
+                                    )
+                                } else {
+                                    last_body.clone()
+                                };
+                                self.notify_windows_tray_message(last_title, &body_text);
+                            } else {
+                                self.notify_windows_tray_message(
+                                    "ctdozlite",
+                                    "Bạn có tin nhắn mới",
+                                );
+                            }
                             ctx.request_repaint();
                             if !is_focused && !parked {
                                 ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(
@@ -5690,7 +5705,16 @@ impl ZaloGuiApp {
                             if reactions_sound_on {
                                 crate::media::play_notification_chime();
                             }
-                            self.notify_windows_tray_with_body("Bạn có lượt bày tỏ cảm xúc mới");
+                            if let Some((_, title, _, _, body)) = reaction_banners.last() {
+                                let (m_title, m_body, _) =
+                                    self.mask_notification_payload(title, body, None, 1);
+                                self.notify_windows_tray_message(&m_title, &m_body);
+                            } else {
+                                self.notify_windows_tray_message(
+                                    "ctdozlite",
+                                    "Bạn có lượt bày tỏ cảm xúc mới",
+                                );
+                            }
                             continue;
                         }
                         let masked_reactions: Vec<(String, String, Option<String>, bool, String)> =
@@ -8694,7 +8718,11 @@ impl ZaloGuiApp {
                     let simple_body = format_simple_tray_notification(total_unread);
                     #[cfg(target_os = "windows")]
                     if self.is_parked_in_windows_tray() {
-                        self.notify_windows_tray_with_count("Bạn có tin nhắn mới", total_unread);
+                        self.notify_windows_tray_with_count(
+                            "ctdozlite",
+                            "Bạn có tin nhắn mới",
+                            total_unread,
+                        );
                         return;
                     }
                     #[cfg(target_os = "windows")]
@@ -8714,7 +8742,14 @@ impl ZaloGuiApp {
                 TrayBubbleMode::Full => {
                     #[cfg(target_os = "windows")]
                     if self.is_parked_in_windows_tray() {
-                        self.notify_windows_tray();
+                        if let Some((title, body)) = banners.last() {
+                            self.notify_windows_tray_message(title, body);
+                        } else {
+                            self.notify_windows_tray_message(
+                                "ctdozlite",
+                                "Bạn có tin nhắn mới",
+                            );
+                        }
                         return;
                     }
                     #[cfg(target_os = "windows")]
@@ -9139,6 +9174,27 @@ fn unread_counts_from_read_points(threads: &[Thread]) -> HashMap<String, usize> 
 
 
 #[cfg(any(windows, test))]
+pub fn tray_notification_payload(
+    mask_notifications: bool,
+    title: &str,
+    body: &str,
+) -> (String, String) {
+    if mask_notifications {
+        ("ctdozlite".to_string(), "Bạn có thông báo mới".to_string())
+    } else {
+        let t = title.trim();
+        let eff_title = if t.is_empty() { "ctdozlite" } else { t };
+        let b = body.trim();
+        let eff_body = if b.is_empty() {
+            "Bạn có tin nhắn mới"
+        } else {
+            b
+        };
+        (eff_title.to_string(), eff_body.to_string())
+    }
+}
+
+#[cfg(any(windows, test))]
 pub fn tray_notification_body(mask_notifications: bool, body: &str) -> &str {
     if mask_notifications {
         "Bạn có thông báo mới"
@@ -9148,30 +9204,29 @@ pub fn tray_notification_body(mask_notifications: bool, body: &str) -> &str {
 }
 
 impl ZaloGuiApp {
+    /// Show a Windows tray balloon with explicit sender/group title and message body.
     #[cfg(windows)]
-    fn notify_windows_tray(&self) {
-        self.notify_windows_tray_with_body("Bạn có tin nhắn mới");
-    }
-
-    /// Show a Windows tray balloon while leaving sound preference to the application chime.
-    #[cfg(windows)]
-    fn notify_windows_tray_with_body(&self, body: &str) {
-        self.notify_windows_tray_with_count(body, self.unread_counts.values().sum());
+    fn notify_windows_tray_message(&self, title: &str, body: &str) {
+        self.notify_windows_tray_with_count(title, body, self.unread_counts.values().sum());
     }
 
     /// Show a Windows tray balloon with an explicit unread count for Simple mode.
     #[cfg(windows)]
-    fn notify_windows_tray_with_count(&self, body: &str, unread_count: usize) {
+    fn notify_windows_tray_with_count(&self, title: &str, body: &str, unread_count: usize) {
         if self.settings.tray_bubble_mode == TrayBubbleMode::Off {
             return;
         }
         if let Some(tray) = &self.windows_tray {
-            let effective = if self.settings.tray_bubble_mode == TrayBubbleMode::Simple {
-                format_simple_tray_notification(unread_count)
+            let (eff_title, eff_body) = if self.settings.tray_bubble_mode == TrayBubbleMode::Simple
+            {
+                (
+                    "ctdozlite".to_string(),
+                    format_simple_tray_notification(unread_count),
+                )
             } else {
-                tray_notification_body(self.should_mask_notifications(), body).to_string()
+                tray_notification_payload(self.should_mask_notifications(), title, body)
             };
-            if !tray.notify(&effective) {
+            if !tray.notify(&eff_title, &eff_body) {
                 eprintln!("Windows did not accept the tray notification");
             }
         }
@@ -9482,5 +9537,24 @@ mod tray_bubble_tests {
         assert_eq!(p.sender_name, "Alice");
         assert!(p.preview_text.contains("Xin chào"));
         assert_eq!(banners.len(), 1);
+    }
+
+    #[test]
+    fn tray_notification_payload_preserves_sender_and_body_unless_masked() {
+        assert_eq!(
+            tray_notification_payload(false, "Nguyễn Văn A", "Tối nay họp lúc 8h nhé"),
+            (
+                "Nguyễn Văn A".to_string(),
+                "Tối nay họp lúc 8h nhé".to_string()
+            )
+        );
+        assert_eq!(
+            tray_notification_payload(true, "Nguyễn Văn A", "Tối nay họp lúc 8h nhé"),
+            ("ctdozlite".to_string(), "Bạn có thông báo mới".to_string())
+        );
+        assert_eq!(
+            tray_notification_payload(false, "   ", "   "),
+            ("ctdozlite".to_string(), "Bạn có tin nhắn mới".to_string())
+        );
     }
 }
